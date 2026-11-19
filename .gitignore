@@ -1,0 +1,6 @@
+node_modules/
+users.db
+users.db-shm
+users.db-wal
+.env
+.DS_Store
