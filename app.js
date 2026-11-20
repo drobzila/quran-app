@@ -1,23 +1,27 @@
 const express = require("express");
 const path = require("path");
 const session = require("express-session");
+const crypto = require("crypto");
 const bcrypt = require("bcrypt");
 const db = require("./db");
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 const production = process.env.NODE_ENV === "production";
-const sessionSecret = process.env.SESSION_SECRET;
-
-if (production && (!sessionSecret || sessionSecret.length < 32)) {
-  throw new Error("Set SESSION_SECRET to a random value of at least 32 characters.");
+const configuredSessionSecret = process.env.SESSION_SECRET;
+if (configuredSessionSecret && configuredSessionSecret.length < 32) {
+  throw new Error("SESSION_SECRET must contain at least 32 characters.");
+}
+const sessionSecret = configuredSessionSecret || crypto.randomBytes(48).toString("hex");
+if (production && !configuredSessionSecret) {
+  console.warn("SESSION_SECRET is missing. A temporary random secret was generated; sessions will be invalidated when this process restarts. Set SESSION_SECRET in Render for persistent sessions.");
 }
 
 app.disable("x-powered-by");
 app.use(express.urlencoded({ extended: false, limit: "10kb" }));
 app.use(session({
   name: "quran.sid",
-  secret: sessionSecret || require("crypto").randomBytes(32).toString("hex"),
+  secret: sessionSecret,
   resave: false,
   saveUninitialized: false,
   cookie: {
