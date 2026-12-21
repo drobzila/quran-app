@@ -1,0 +1,890 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" class="scroll-smooth">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>نسمات | منصة صُنّاع المحتوى القرآني</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Google Fonts: Tajawal & Cairo -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&family=Tajawal:wght@300;400;500;700&display=swap" rel="stylesheet">
+    
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Tajawal', 'Cairo', 'sans-serif'],
+                        heading: ['Cairo', 'Tajawal', 'sans-serif'],
+                    },
+                    colors: {
+                        emerald: {
+                            950: '#041f18',
+                            900: '#063227',
+                            800: '#0b4a3a',
+                            700: '#11634e',
+                            600: '#187c62',
+                            500: '#239c7c',
+                            100: '#d8f1ea',
+                            50: '#f0f9f6',
+                        },
+                        sage: {
+                            50: '#f4f7f5',
+                            100: '#e3ebe6',
+                            200: '#c7d6ce',
+                            600: '#547364',
+                            800: '#2d3f36',
+                        },
+                        gold: {
+                            100: '#fbf4de',
+                            200: '#f5e4b0',
+                            300: '#edd07b',
+                            400: '#e4b94b',
+                            500: '#d4a12a',
+                            600: '#b3811d',
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+
+    <style>
+        /* Custom Base Styling */
+        body {
+            background-color: #f6f9f7;
+            color: #162e26;
+            overflow-x: hidden;
+        }
+
+        /* Soft Light Aura (Spotlight following cursor) */
+        #mouse-aura {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 520px;
+            height: 520px;
+            border-radius: 50%;
+            pointer-events: none;
+            z-index: 40;
+            background: radial-gradient(circle, rgba(228, 185, 75, 0.14) 0%, rgba(24, 124, 98, 0.06) 40%, rgba(255, 255, 255, 0) 70%);
+            transform: translate(-50%, -50%);
+            transition: opacity 0.4s ease;
+            opacity: 0;
+            will-change: transform;
+        }
+
+        /* Stardust Canvas Overlay */
+        #stardust-canvas {
+            position: fixed;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            z-index: 41;
+        }
+
+        /* Subtle Levitation / Floating Animation */
+        @keyframes floatSlow {
+            0%, 100% { transform: translateY(0px); }
+            50% { transform: translateY(-10px); }
+        }
+        @keyframes floatDelayed {
+            0%, 100% { transform: translateY(0px); }
+            50% { transform: translateY(-8px); }
+        }
+        .animate-float {
+            animation: floatSlow 6s ease-in-out infinite;
+        }
+        .animate-float-delayed {
+            animation: floatDelayed 7s ease-in-out infinite;
+            animation-delay: 1.5s;
+        }
+
+        /* Scroll Reveal Animations */
+        .reveal {
+            opacity: 0;
+            transform: translateY(28px);
+            transition: opacity 0.8s cubic-bezier(0.22, 1, 0.36, 1), transform 0.8s cubic-bezier(0.22, 1, 0.36, 1);
+            will-change: opacity, transform;
+        }
+        .reveal.active {
+            opacity: 1;
+            transform: translateY(0);
+        }
+
+        /* 3D Tilt Feature Card */
+        .tilt-card {
+            transform-style: preserve-3d;
+            transition: transform 0.15s ease-out, box-shadow 0.3s ease;
+            position: relative;
+            overflow: hidden;
+        }
+        .tilt-card .card-glare {
+            position: absolute;
+            inset: 0;
+            pointer-events: none;
+            opacity: 0;
+            transition: opacity 0.3s ease;
+            background: radial-gradient(circle at 50% 50%, rgba(255, 255, 255, 0.45) 0%, rgba(228, 185, 75, 0.12) 40%, transparent 75%);
+            z-index: 2;
+        }
+        .tilt-card:hover .card-glare {
+            opacity: 1;
+        }
+
+        /* Magnetic Button Transition */
+        .magnetic-btn {
+            transition: transform 0.2s cubic-bezier(0.23, 1, 0.32, 1), box-shadow 0.3s ease, background-color 0.3s ease;
+            will-change: transform;
+        }
+
+        /* Respect Reduced Motion */
+        @media (prefers-reduced-motion: reduce) {
+            *, ::before, ::after {
+                animation-duration: 0.01ms !important;
+                animation-iteration-count: 1 !important;
+                transition-duration: 0.01ms !important;
+                scroll-behavior: auto !important;
+            }
+            #mouse-aura, #stardust-canvas {
+                display: none !important;
+            }
+            .reveal {
+                opacity: 1;
+                transform: none;
+            }
+        }
+
+        /* Custom subtle scrollbar */
+        ::-webkit-scrollbar {
+            width: 8px;
+        }
+        ::-webkit-scrollbar-track {
+            background: #f0f9f6;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: #b9d3c9;
+            border-radius: 99px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: #187c62;
+        }
+    </style>
+</head>
+<body class="antialiased selection:bg-gold-200 selection:text-emerald-950">
+
+    <!-- Soft Light Aura & Stardust Trail -->
+    <div id="mouse-aura" aria-hidden="true"></div>
+    <canvas id="stardust-canvas" aria-hidden="true"></canvas>
+
+    <!-- Custom Notification Toast (Replaces alert) -->
+    <div id="toast" class="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 hidden items-center gap-3 bg-emerald-900 text-white px-5 py-3.5 rounded-2xl shadow-2xl border border-gold-400/30 transition-all duration-300 opacity-0 translate-y-4">
+        <span class="w-2.5 h-2.5 rounded-full bg-gold-400 animate-pulse"></span>
+        <span id="toast-message" class="text-sm font-medium">تم التحديث بنجاح</span>
+    </div>
+
+    <!-- Navigation Bar -->
+    <header class="fixed top-0 inset-x-0 z-40 transition-all duration-300 bg-emerald-950/75 backdrop-blur-md border-b border-white/10">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div class="flex items-center justify-between h-20">
+                <!-- Brand Logo -->
+                <a href="#" class="flex items-center gap-3 group focus:outline-none">
+                    <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-gold-300 via-gold-400 to-gold-600 flex items-center justify-center shadow-lg shadow-gold-500/20 group-hover:scale-105 transition-transform">
+                        <!-- Clean Crescent & Star SVG Icon -->
+                        <svg class="w-6 h-6 text-emerald-950" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                            <path d="M12.75 2.04a9.99 9.99 0 0 0-8.71 14.88A10 10 0 0 0 21.96 11.25a.75.75 0 0 0-1.18-.65 7.5 7.5 0 0 1-9.38-9.38.75.75 0 0 0 .35-1.18Z"/>
+                            <path d="M18.5 3.5l.65 1.85 1.85.65-1.85.65L18.5 8.5l-.65-1.85L16 6l1.85-.65L18.5 3.5z"/>
+                        </svg>
+                    </div>
+                    <div class="flex flex-col">
+                        <span class="font-heading font-bold text-xl text-white tracking-wide leading-none">نسمات</span>
+                        <span class="text-[11px] text-gold-300/90 mt-0.5">لصنّاع المحتوى القرآني</span>
+                    </div>
+                </a>
+
+                <!-- Desktop Navigation Links -->
+                <nav class="hidden md:flex items-center gap-8 text-sm font-medium text-emerald-100/90">
+                    <a href="#features" class="hover:text-gold-300 transition-colors">المميزات</a>
+                    <a href="#demo" class="hover:text-gold-300 transition-colors">كيف تعمل</a>
+                    <a href="#platforms" class="hover:text-gold-300 transition-colors">المنصات</a>
+                    <a href="#contact" class="hover:text-gold-300 transition-colors">تواصل معنا</a>
+                </nav>
+
+                <!-- CTA Button -->
+                <div class="flex items-center gap-3">
+                    <button onclick="showToast('مرحباً بك في نسمات! تم فتح نموذج التجربة المجانية.')" class="magnetic-btn px-5 py-2.5 rounded-xl bg-gradient-to-l from-gold-400 to-gold-500 text-emerald-950 font-heading font-bold text-sm shadow-lg shadow-gold-500/20 hover:shadow-gold-400/40 hover:from-gold-300 hover:to-gold-400">
+                        ابدأ تجربتك
+                    </button>
+                </div>
+            </div>
+        </div>
+    </header>
+
+    <!-- Hero Section with Animated Stars Canvas -->
+    <section class="relative min-h-screen flex items-center pt-28 pb-20 overflow-hidden bg-gradient-to-b from-emerald-950 via-emerald-900 to-emerald-950 text-white">
+        <!-- Background Stars & Serene Particles Canvas -->
+        <canvas id="hero-stars-canvas" class="absolute inset-0 w-full h-full pointer-events-none" aria-hidden="true"></canvas>
+        
+        <!-- Soft Ambient Gradient Blobs -->
+        <div class="absolute top-1/4 right-1/4 w-96 h-96 bg-emerald-600/20 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute bottom-10 left-1/4 w-80 h-80 bg-gold-500/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <div class="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 w-full">
+            <div class="grid lg:grid-cols-12 gap-12 lg:gap-8 items-center">
+                
+                <!-- Hero Copy -->
+                <div class="lg:col-span-7 text-center lg:text-right">
+                    <div class="reveal inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-white/10 border border-gold-400/30 text-gold-200 text-xs sm:text-sm font-medium mb-6 backdrop-blur-sm">
+                        <span class="w-2 h-2 rounded-full bg-gold-400"></span>
+                        مساحة هادئة لخدمة كتاب الله ونشر التلاوات
+                    </div>
+
+                    <h1 class="reveal font-heading font-extrabold text-3xl sm:text-5xl lg:text-[3.35rem] leading-[1.3] sm:leading-[1.28] text-white mb-6" style="transition-delay: 100ms;">
+                        نظّم مقاطعك القرآنية،<br>
+                        <span class="text-transparent bg-clip-text bg-gradient-to-l from-gold-200 via-gold-400 to-gold-200">
+                            وخطّط لمواعيد النشر بهدوء
+                        </span>
+                    </h1>
+
+                    <p class="reveal text-base sm:text-lg text-emerald-100/85 leading-relaxed max-w-2xl mx-auto lg:mx-0 mb-10" style="transition-delay: 200ms;">
+                        منصة موحّدة لصنّاع المحتوى القرآني لتنظيم التلاوات، وجدولة النشر على يوتيوب وإنستغرام وفيسبوك وتيك توك من مكان واحد.
+                    </p>
+
+                    <div class="reveal flex flex-col sm:flex-row items-center justify-center lg:justify-start gap-4" style="transition-delay: 300ms;">
+                        <button onclick="document.getElementById('demo').scrollIntoView({behavior: 'smooth'})" class="magnetic-btn w-full sm:w-auto px-8 py-4 rounded-2xl bg-gradient-to-l from-gold-400 to-gold-500 text-emerald-950 font-heading font-bold text-base shadow-xl shadow-gold-500/25 hover:from-gold-300 hover:to-gold-400 flex items-center justify-center gap-2">
+                            <span>استكشف لوحة الجدولة</span>
+                            <svg class="w-5 h-5 rotate-180" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6"/></svg>
+                        </button>
+                        <button onclick="showToast('سيتم تجهيز الجولة التعريفية السريعة قريباً.')" class="magnetic-btn w-full sm:w-auto px-8 py-4 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/20 text-white font-heading font-semibold text-base backdrop-blur-sm transition-colors">
+                            شاهد كيف تعمل
+                        </button>
+                    </div>
+
+                    <!-- Calm Trust Stats -->
+                    <div class="reveal mt-12 pt-8 border-t border-white/10 grid grid-cols-3 gap-4 max-w-lg mx-auto lg:mx-0 text-center lg:text-right" style="transition-delay: 400ms;">
+                        <div>
+                            <div class="font-heading font-bold text-2xl text-gold-300">+١,٢٠٠</div>
+                            <div class="text-xs text-emerald-200/75 mt-1">صانع محتوى قرآني</div>
+                        </div>
+                        <div>
+                            <div class="font-heading font-bold text-2xl text-gold-300">٤ منصات</div>
+                            <div class="text-xs text-emerald-200/75 mt-1">مرتبطة في مكان واحد</div>
+                        </div>
+                        <div>
+                            <div class="font-heading font-bold text-2xl text-gold-300">١٠٠٪</div>
+                            <div class="text-xs text-emerald-200/75 mt-1">تجربة خالية من التشتيت</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Interactive Floating Preview Card -->
+                <div class="lg:col-span-5 relative mt-6 lg:mt-0">
+                    <!-- Main Floating Card -->
+                    <div class="reveal animate-float relative bg-emerald-900/70 backdrop-blur-xl border border-white/15 rounded-3xl p-6 shadow-2xl shadow-black/40" style="transition-delay: 250ms;">
+                        <div class="flex items-center justify-between mb-6 pb-4 border-b border-white/10">
+                            <div>
+                                <h3 class="font-heading font-bold text-lg text-white">جدول النشر القادم</h3>
+                                <p class="text-xs text-emerald-200/75 mt-0.5">الأسبوع الحالي • بتوقيتك المحلي</p>
+                            </div>
+                            <span class="px-3 py-1 rounded-full bg-gold-400/20 text-gold-300 text-xs font-semibold border border-gold-400/30">
+                                ٣ مقاطع جاهزة
+                            </span>
+                        </div>
+
+                        <!-- Preview Schedule Items -->
+                        <div class="space-y-3.5">
+                            <!-- Item 1 -->
+                            <div class="group flex items-center justify-between p-3.5 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/10 transition-colors cursor-pointer" onclick="showToast('تم فتح معاينة: سورة الضحى — تلاوة خاشعة')">
+                                <div class="flex items-center gap-3.5">
+                                    <div class="w-11 h-11 rounded-xl bg-emerald-800 border border-gold-400/30 flex items-center justify-center text-gold-300">
+                                        <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+                                    </div>
+                                    <div>
+                                        <div class="font-heading font-semibold text-sm text-white">تلاوة هادئة من سورة الضحى</div>
+                                        <div class="text-[11px] text-emerald-200/70 mt-0.5">اليوم • ٨:٣٠ مساءً • يوتيوب شورتس</div>
+                                    </div>
+                                </div>
+                                <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]" title="مجدول"></span>
+                            </div>
+
+                            <!-- Item 2 -->
+                            <div class="group flex items-center justify-between p-3.5 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/10 transition-colors cursor-pointer" onclick="showToast('تم فتح معاينة: خواطر آية — سورة الشرح')">
+                                <div class="flex items-center gap-3.5">
+                                    <div class="w-11 h-11 rounded-xl bg-emerald-800 border border-gold-400/30 flex items-center justify-center text-gold-300">
+                                        <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+                                    </div>
+                                    <div>
+                                        <div class="font-heading font-semibold text-sm text-white">فإن مع العسر يسراً — سورة الشرح</div>
+                                        <div class="text-[11px] text-emerald-200/70 mt-0.5">غداً • بعد صلاة الفجر • إنستغرام ريلز</div>
+                                    </div>
+                                </div>
+                                <span class="w-2.5 h-2.5 rounded-full bg-gold-400 shadow-[0_0_8px_rgba(228,185,75,0.8)]" title="مسودة"></span>
+                            </div>
+
+                            <!-- Item 3 -->
+                            <div class="group flex items-center justify-between p-3.5 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/10 transition-colors cursor-pointer" onclick="showToast('تم فتح معاينة: سورة الكهف — تلاوة الجمعة')">
+                                <div class="flex items-center gap-3.5">
+                                    <div class="w-11 h-11 rounded-xl bg-emerald-800 border border-gold-400/30 flex items-center justify-center text-gold-300">
+                                        <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+                                    </div>
+                                    <div>
+                                        <div class="font-heading font-semibold text-sm text-white">نور ما بين الجمعتين — سورة الكهف</div>
+                                        <div class="text-[11px] text-emerald-200/70 mt-0.5">الجمعة • ١٠:٠٠ صباحاً • فيسبوك وتيك توك</div>
+                                    </div>
+                                </div>
+                                <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]" title="مجدول"></span>
+                            </div>
+                        </div>
+
+                        <!-- Bottom Mini Progress -->
+                        <div class="mt-6 pt-4 border-t border-white/10">
+                            <div class="flex justify-between text-xs mb-2">
+                                <span class="text-emerald-200/80">جاهزية خطة هذا الأسبوع</span>
+                                <span class="text-gold-300 font-bold">٨٥٪</span>
+                            </div>
+                            <div class="h-2 w-full bg-emerald-950 rounded-full overflow-hidden">
+                                <div class="h-full bg-gradient-to-l from-gold-400 to-emerald-400 rounded-full" style="width: 85%;"></div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Floating Secondary Badge -->
+                    <div class="animate-float-delayed hidden sm:flex items-center gap-3 absolute -bottom-6 -right-6 bg-white text-emerald-950 px-4 py-3 rounded-2xl shadow-xl border border-sage-200">
+                        <div class="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center">
+                            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>
+                        </div>
+                        <div>
+                            <div class="font-heading font-bold text-xs">تم النشر التلقائي</div>
+                            <div class="text-[11px] text-sage-600">سورة الملك • قبل ساعة</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Features Section (3D Tilt Cards) -->
+    <section id="features" class="py-24 bg-sage-50 relative">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div class="text-center max-w-2xl mx-auto mb-16 reveal">
+                <span class="text-emerald-700 font-heading font-bold text-sm tracking-wide">صُممت لراحة بالك</span>
+                <h2 class="font-heading font-extrabold text-3xl sm:text-4xl text-emerald-950 mt-2 mb-4">
+                    كل ما تحتاجه لتنظيم رسالتك القرآنية
+                </h2>
+                <p class="text-sage-600 text-base leading-relaxed">
+                    أدوات بسيطة وعميقة في آنٍ واحد، تساعدك على التركيز على جودة التلاوة والمونتاج دون عناء التنقل بين التطبيقات.
+                </p>
+            </div>
+
+            <div class="grid sm:grid-cols-2 lg:grid-cols-4 gap-6">
+                <!-- Feature 1 -->
+                <div class="reveal tilt-card bg-white rounded-3xl p-7 border border-sage-200/80 shadow-sm hover:shadow-xl hover:border-gold-300/60" style="transition-delay: 50ms;">
+                    <div class="card-glare"></div>
+                    <div class="relative z-10">
+                        <div class="w-14 h-14 rounded-2xl bg-emerald-50 text-emerald-700 flex items-center justify-center mb-6 border border-emerald-100">
+                            <svg class="w-7 h-7" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"/></svg>
+                        </div>
+                        <h3 class="font-heading font-bold text-xl text-emerald-950 mb-3">تنظيم المقاطع</h3>
+                        <p class="text-sage-600 text-sm leading-relaxed">
+                            مكتبة مرتبة حسب السورة، اسم القارئ، أو نوع المقطع (ريلز، شورتس، تلاوة كاملة) مع حفظ الوصف والوسوم جاهزة.
+                        </p>
+                    </div>
+                </div>
+
+                <!-- Feature 2 -->
+                <div class="reveal tilt-card bg-white rounded-3xl p-7 border border-sage-200/80 shadow-sm hover:shadow-xl hover:border-gold-300/60" style="transition-delay: 150ms;">
+                    <div class="card-glare"></div>
+                    <div class="relative z-10">
+                        <div class="w-14 h-14 rounded-2xl bg-gold-100 text-gold-600 flex items-center justify-center mb-6 border border-gold-200">
+                            <svg class="w-7 h-7" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+                        </div>
+                        <h3 class="font-heading font-bold text-xl text-emerald-950 mb-3">جدولة النشر</h3>
+                        <p class="text-sage-600 text-sm leading-relaxed">
+                            اختر الأوقات المباركة والمناسبة لجمهورك، مثل أوقات الفجر أو يوم الجمعة، وجدول النشر لجميع حساباتك دفعة واحدة.
+                        </p>
+                    </div>
+                </div>
+
+                <!-- Feature 3 -->
+                <div class="reveal tilt-card bg-white rounded-3xl p-7 border border-sage-200/80 shadow-sm hover:shadow-xl hover:border-gold-300/60" style="transition-delay: 250ms;">
+                    <div class="card-glare"></div>
+                    <div class="relative z-10">
+                        <div class="w-14 h-14 rounded-2xl bg-emerald-50 text-emerald-700 flex items-center justify-center mb-6 border border-emerald-100">
+                            <svg class="w-7 h-7" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                        </div>
+                        <h3 class="font-heading font-bold text-xl text-emerald-950 mb-3">متابعة الحالة</h3>
+                        <p class="text-sage-600 text-sm leading-relaxed">
+                            رؤية واضحة لمسار كل مقطع: هل هو لا يزال مسودة قيد المراجعة، أم مجدول للنشر، أم تم نشره بنجاح على المنصات.
+                        </p>
+                    </div>
+                </div>
+
+                <!-- Feature 4 -->
+                <div class="reveal tilt-card bg-white rounded-3xl p-7 border border-sage-200/80 shadow-sm hover:shadow-xl hover:border-gold-300/60" style="transition-delay: 350ms;">
+                    <div class="card-glare"></div>
+                    <div class="relative z-10">
+                        <div class="w-14 h-14 rounded-2xl bg-gold-100 text-gold-600 flex items-center justify-center mb-6 border border-gold-200">
+                            <svg class="w-7 h-7" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z"/></svg>
+                        </div>
+                        <h3 class="font-heading font-bold text-xl text-emerald-950 mb-3">تصميم هادئ</h3>
+                        <p class="text-sage-600 text-sm leading-relaxed">
+                            واجهة خالية من الضجيج والإشعارات المزعجة، بألوان مستوحاة من السكينة لتساعدك على الإبداع بطمأنينة.
+                        </p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Supported Platforms Section -->
+    <section id="platforms" class="py-16 bg-white border-y border-sage-200/70">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div class="text-center mb-10 reveal">
+                <h2 class="font-heading font-bold text-2xl text-emerald-950">انشر تلاواتك حيث يتواجد جمهورك</h2>
+                <p class="text-sage-600 text-sm mt-2">ربط مباشر وآمن مع أشهر منصات التواصل الاجتماعي</p>
+            </div>
+
+            <div class="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6 max-w-4xl mx-auto reveal">
+                <!-- YouTube -->
+                <div class="group flex items-center justify-center gap-3 p-5 rounded-2xl bg-sage-50 border border-sage-200 hover:border-emerald-500 hover:bg-emerald-50 transition-all cursor-pointer" onclick="showToast('تم تحديد منصة يوتيوب — دعم شورتس والفيديوهات الكاملة')">
+                    <svg class="w-7 h-7 text-emerald-800 group-hover:text-emerald-600 transition-colors" fill="currentColor" viewBox="0 0 24 24"><path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z"/></svg>
+                    <span class="font-heading font-bold text-emerald-950">يوتيوب</span>
+                </div>
+
+                <!-- Instagram -->
+                <div class="group flex items-center justify-center gap-3 p-5 rounded-2xl bg-sage-50 border border-sage-200 hover:border-emerald-500 hover:bg-emerald-50 transition-all cursor-pointer" onclick="showToast('تم تحديد منصة إنستغرام — دعم ريلز والمنشورات')">
+                    <svg class="w-6 h-6 text-emerald-800 group-hover:text-emerald-600 transition-colors" fill="currentColor" viewBox="0 0 24 24"><path d="M12 2.163c3.204 0 3.584.012 4.85.07 3.252.148 4.771 1.691 4.919 4.919.058 1.265.069 1.645.069 4.849 0 3.205-.012 3.584-.069 4.849-.149 3.225-1.664 4.771-4.919 4.919-1.266.058-1.644.07-4.85.07-3.204 0-3.584-.012-4.849-.07-3.26-.149-4.771-1.699-4.919-4.92-.058-1.265-.07-1.644-.07-4.849 0-3.204.013-3.583.07-4.849.149-3.227 1.664-4.771 4.919-4.919 1.266-.057 1.645-.069 4.849-.069zm0-2.163c-3.259 0-3.667.014-4.947.072-4.358.2-6.78 2.618-6.98 6.98-.059 1.281-.073 1.689-.073 4.948 0 3.259.014 3.668.072 4.948.2 4.358 2.618 6.78 6.98 6.98 1.281.058 1.689.072 4.948.072 3.259 0 3.668-.014 4.948-.072 4.354-.2 6.782-2.618 6.979-6.98.059-1.28.073-1.689.073-4.948 0-3.259-.014-3.667-.072-4.947-.196-4.354-2.617-6.78-6.979-6.98-1.281-.059-1.69-.073-4.949-.073zm0 5.838c-3.403 0-6.162 2.759-6.162 6.162s2.759 6.163 6.162 6.163 6.162-2.759 6.162-6.163c0-3.403-2.759-6.162-6.162-6.162zm0 10.162c-2.209 0-4-1.79-4-4 0-2.209 1.791-4 4-4s4 1.791 4 4c0 2.21-1.791 4-4 4zm6.406-11.845c-.796 0-1.441.645-1.441 1.44s.645 1.44 1.441 1.44c.795 0 1.439-.645 1.439-1.44s-.644-1.44-1.439-1.44z"/></svg>
+                    <span class="font-heading font-bold text-emerald-950">إنستغرام</span>
+                </div>
+
+                <!-- Facebook -->
+                <div class="group flex items-center justify-center gap-3 p-5 rounded-2xl bg-sage-50 border border-sage-200 hover:border-emerald-500 hover:bg-emerald-50 transition-all cursor-pointer" onclick="showToast('تم تحديد منصة فيسبوك — دعم الصفحات وريلز')">
+                    <svg class="w-6 h-6 text-emerald-800 group-hover:text-emerald-600 transition-colors" fill="currentColor" viewBox="0 0 24 24"><path d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z"/></svg>
+                    <span class="font-heading font-bold text-emerald-950">فيسبوك</span>
+                </div>
+
+                <!-- TikTok -->
+                <div class="group flex items-center justify-center gap-3 p-5 rounded-2xl bg-sage-50 border border-sage-200 hover:border-emerald-500 hover:bg-emerald-50 transition-all cursor-pointer" onclick="showToast('تم تحديد منصة تيك توك — دعم المقاطع القصيرة')">
+                    <svg class="w-6 h-6 text-emerald-800 group-hover:text-emerald-600 transition-colors" fill="currentColor" viewBox="0 0 24 24"><path d="M12.525.02c1.31-.02 2.61-.01 3.91-.02.08 1.53.63 3.09 1.75 4.17 1.12 1.11 2.7 1.62 4.24 1.79v4.03c-1.44-.05-2.89-.35-4.2-.97-.57-.26-1.1-.59-1.62-.93-.01 2.92.01 5.84-.02 8.75-.08 1.4-.54 2.79-1.35 3.94-1.31 1.92-3.58 3.17-5.91 3.21-1.43.08-2.86-.31-4.08-1.03-2.02-1.19-3.44-3.37-3.65-5.71-.02-.5-.03-1-.01-1.49.18-1.9 1.12-3.72 2.58-4.96 1.66-1.44 3.98-2.13 6.15-1.72.02 1.48-.04 2.96-.04 4.44-.99-.32-2.15-.23-3.02.37-.63.41-1.11 1.04-1.36 1.75-.21.51-.15 1.07-.14 1.61.24 1.64 1.82 3.02 3.5 2.87 1.12-.01 2.19-.66 2.77-1.61.19-.33.4-.67.41-1.06.1-1.79.06-3.57.07-5.36.01-4.03-.01-8.05.02-12.07z"/></svg>
+                    <span class="font-heading font-bold text-emerald-950">تيك توك</span>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Interactive Demo / Calendar Preview Section -->
+    <section id="demo" class="py-24 bg-sage-50">
+        <div class="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div class="text-center max-w-2xl mx-auto mb-12 reveal">
+                <span class="text-emerald-700 font-heading font-bold text-sm">معاينة تفاعلية حية</span>
+                <h2 class="font-heading font-extrabold text-3xl sm:text-4xl text-emerald-950 mt-2 mb-4">
+                    جرّب تنظيم جدولك بنفسك
+                </h2>
+                <p class="text-sage-600 text-base">
+                    انقر على أي زر تصفية أو اضغط على حالة المقطع لتغييرها بين مسودة، مجدول، ومنشور.
+                </p>
+            </div>
+
+            <div class="reveal bg-white rounded-3xl border border-sage-200 shadow-xl overflow-hidden">
+                <!-- Demo Toolbar -->
+                <div class="p-5 sm:p-6 bg-emerald-950 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div class="flex items-center gap-3">
+                        <div class="w-3 h-3 rounded-full bg-gold-400"></div>
+                        <span class="font-heading font-bold text-lg">جدول التلاوات — الأسبوع الأول</span>
+                    </div>
+
+                    <!-- Filter Buttons -->
+                    <div class="flex flex-wrap items-center gap-2" id="filter-buttons">
+                        <button data-filter="all" class="filter-btn active px-4 py-1.5 rounded-xl text-xs font-semibold bg-gold-400 text-emerald-950 transition-all">الكل</button>
+                        <button data-filter="مسودة" class="filter-btn px-4 py-1.5 rounded-xl text-xs font-semibold bg-white/10 text-emerald-100 hover:bg-white/20 transition-all">مسودة</button>
+                        <button data-filter="مجدول" class="filter-btn px-4 py-1.5 rounded-xl text-xs font-semibold bg-white/10 text-emerald-100 hover:bg-white/20 transition-all">مجدول</button>
+                        <button data-filter="منشور" class="filter-btn px-4 py-1.5 rounded-xl text-xs font-semibold bg-white/10 text-emerald-100 hover:bg-white/20 transition-all">منشور</button>
+                    </div>
+                </div>
+
+                <!-- Interactive Table -->
+                <div class="overflow-x-auto">
+                    <table class="w-full text-right border-collapse min-w-[600px]">
+                        <thead>
+                            <tr class="bg-sage-50/80 text-sage-600 text-xs font-heading border-b border-sage-200">
+                                <th class="py-4 px-6">عنوان المقطع</th>
+                                <th class="py-4 px-6">القارئ</th>
+                                <th class="py-4 px-6">المنصة</th>
+                                <th class="py-4 px-6">موعد النشر</th>
+                                <th class="py-4 px-6 text-center">الحالة (انقر للتبديل)</th>
+                            </tr>
+                        </thead>
+                        <tbody id="schedule-tbody" class="divide-y divide-sage-100 text-sm">
+                            <!-- Populated by JavaScript -->
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Bottom CTA & Footer -->
+    <footer id="contact" class="relative bg-emerald-950 text-white pt-20 pb-10 overflow-hidden">
+        <!-- Subtle top gold divider line -->
+        <div class="absolute top-0 inset-x-0 h-px bg-gradient-to-l from-transparent via-gold-400/50 to-transparent"></div>
+
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10">
+            <div class="reveal text-center max-w-2xl mx-auto mb-16">
+                <h2 class="font-heading font-extrabold text-3xl sm:text-4xl mb-4">
+                    ابدأ رحلتك الهادئة في نشر الخير
+                </h2>
+                <p class="text-emerald-100/80 text-base mb-8">
+                    انضم إلى مئات القرّاء والمونتيرين وصنّاع المحتوى الذين ينظمون رسالتهم القرآنية عبر منصة نسمات.
+                </p>
+                <button onclick="showToast('تم إرسال رابط التسجيل المبكر إلى بريدك الإلكتروني (تجريبي).')" class="magnetic-btn px-9 py-4 rounded-2xl bg-gradient-to-l from-gold-400 to-gold-500 text-emerald-950 font-heading font-bold text-base shadow-xl shadow-gold-500/20 hover:from-gold-300 hover:to-gold-400">
+                    ابدأ تجربتك المجانية الآن
+                </button>
+            </div>
+
+            <div class="pt-8 border-t border-white/10 flex flex-col sm:flex-row items-center justify-between gap-4 text-sm text-emerald-200/70">
+                <div class="flex items-center gap-2.5">
+                    <span class="font-heading font-bold text-white text-base">نسمات</span>
+                    <span>•</span>
+                    <span>جميع الحقوق محفوظة © ٢٠٢٦ نسمات للنشر</span>
+                </div>
+                <div class="flex items-center gap-6">
+                    <a href="#features" class="hover:text-gold-300 transition-colors">المميزات</a>
+                    <a href="#platforms" class="hover:text-gold-300 transition-colors">المنصات</a>
+                    <a href="#" onclick="event.preventDefault(); showToast('سياسة الخصوصية: نحترم خصوصية محتواك وحساباتك.')" class="hover:text-gold-300 transition-colors">الخصوصية</a>
+                </div>
+            </div>
+        </div>
+    </footer>
+
+    <!-- Interactive JavaScript -->
+    <script>
+        // --- 1. Toast Notification Helper (Replaces alert) ---
+        let toastTimer;
+        function showToast(message) {
+            const toast = document.getElementById('toast');
+            const msgEl = document.getElementById('toast-message');
+            msgEl.textContent = message;
+            toast.classList.remove('hidden');
+            // Trigger reflow for animation
+            void toast.offsetWidth;
+            toast.classList.remove('opacity-0', 'translate-y-4');
+            toast.classList.add('flex', 'opacity-100', 'translate-y-0');
+
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => {
+                toast.classList.remove('opacity-100', 'translate-y-0');
+                toast.classList.add('opacity-0', 'translate-y-4');
+                setTimeout(() => toast.classList.add('hidden'), 300);
+            }, 3000);
+        }
+
+        // --- 2. Interactive Schedule Demo Data & Logic ---
+        const scheduleItems = [
+            { id: 1, title: "تلاوة هادئة من سورة الرحمن", reciter: "مشاري العفاسي", platform: "يوتيوب شورتس", date: "اليوم، ٨:٣٠ م", status: "مجدول" },
+            { id: 2, title: "فإن مع العسر يسراً — سورة الشرح", reciter: "إسلام صبحي", platform: "إنستغرام ريلز", date: "غداً، ٦:٠٠ ص", status: "مسودة" },
+            { id: 3, title: "أواخر سورة البقرة (بجودة عالية)", reciter: "ياسر الدوسري", platform: "فيسبوك", date: "الخميس، ٩:٠٠ م", status: "مجدول" },
+            { id: 4, title: "مقطع قصير من سورة الضحى", reciter: "رعد الكردي", platform: "تيك توك", date: "أمس، ٧:١٥ م", status: "منشور" },
+            { id: 5, title: "نور ما بين الجمعتين — سورة الكهف", reciter: "هزاع البلوشي", platform: "يوتيوب", date: "الجمعة، ١٠:٠٠ ص", status: "مسودة" }
+        ];
+
+        let currentFilter = 'all';
+        const statusOrder = ['مسودة', 'مجدول', 'منشور'];
+
+        function getStatusStyle(status) {
+            if (status === 'منشور') return 'bg-emerald-100 text-emerald-800 border-emerald-200';
+            if (status === 'مجدول') return 'bg-gold-100 text-gold-600 border-gold-300/60';
+            return 'bg-sage-100 text-sage-600 border-sage-200';
+        }
+
+        function renderSchedule() {
+            const tbody = document.getElementById('schedule-tbody');
+            const filtered = currentFilter === 'all'
+                ? scheduleItems
+                : scheduleItems.filter(item => item.status === currentFilter);
+
+            if (filtered.length === 0) {
+                tbody.innerHTML = `<tr><td colspan="5" class="py-10 text-center text-sage-600">لا توجد مقاطع بهذه الحالة حالياً.</td></tr>`;
+                return;
+            }
+
+            tbody.innerHTML = filtered.map(item => `
+                <tr class="hover:bg-emerald-50/40 transition-colors">
+                    <td class="py-4 px-6 font-heading font-bold text-emerald-950">${item.title}</td>
+                    <td class="py-4 px-6 text-sage-600">${item.reciter}</td>
+                    <td class="py-4 px-6">
+                        <span class="inline-flex items-center px-2.5 py-1 rounded-lg bg-sage-100 text-emerald-900 text-xs font-medium">${item.platform}</span>
+                    </td>
+                    <td class="py-4 px-6 text-sage-600 text-xs">${item.date}</td>
+                    <td class="py-4 px-6 text-center">
+                        <button onclick="toggleStatus(${item.id})" class="px-3.5 py-1.5 rounded-xl text-xs font-bold border transition-all hover:scale-105 active:scale-95 ${getStatusStyle(item.status)}" title="اضغط لتغيير الحالة">
+                            ${item.status}
+                        </button>
+                    </td>
+                </tr>
+            `).join('');
+        }
+
+        function toggleStatus(id) {
+            const item = scheduleItems.find(i => i.id === id);
+            if (!item) return;
+            const nextIndex = (statusOrder.indexOf(item.status) + 1) % statusOrder.length;
+            item.status = statusOrder[nextIndex];
+            renderSchedule();
+            showToast(`تم تغيير حالة "${item.title}" إلى: ${item.status}`);
+        }
+
+        document.querySelectorAll('.filter-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                document.querySelectorAll('.filter-btn').forEach(b => {
+                    b.classList.remove('bg-gold-400', 'text-emerald-950');
+                    b.classList.add('bg-white/10', 'text-emerald-100');
+                });
+                btn.classList.remove('bg-white/10', 'text-emerald-100');
+                btn.classList.add('bg-gold-400', 'text-emerald-950');
+                currentFilter = btn.dataset.filter;
+                renderSchedule();
+            });
+        });
+
+        // Initial Render
+        renderSchedule();
+
+        // --- 3. Scroll Reveal Observer ---
+        const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        if (!prefersReducedMotion) {
+            const observer = new IntersectionObserver((entries) => {
+                entries.forEach(entry => {
+                    if (entry.isIntersecting) {
+                        entry.target.classList.add('active');
+                    }
+                });
+            }, { threshold: 0.12 });
+
+            document.querySelectorAll('.reveal').forEach(el => observer.observe(el));
+        }
+
+        // --- 4. Animated Stars & Serene Particles (Hero Canvas) ---
+        if (!prefersReducedMotion) {
+            const heroCanvas = document.getElementById('hero-stars-canvas');
+            const hCtx = heroCanvas.getContext('2d');
+            let hWidth, hHeight;
+            let stars = [];
+            const mouse = { x: -1000, y: -1000, radius: 130 };
+
+            function resizeHeroCanvas() {
+                hWidth = heroCanvas.width = heroCanvas.parentElement.offsetWidth;
+                hHeight = heroCanvas.height = heroCanvas.parentElement.offsetHeight;
+                initStars();
+            }
+
+            function initStars() {
+                stars = [];
+                const count = Math.min(Math.floor((hWidth * hHeight) / 14000), 90);
+                for (let i = 0; i < count; i++) {
+                    const isGold = Math.random() > 0.55;
+                    stars.push({
+                        x: Math.random() * hWidth,
+                        y: Math.random() * hHeight,
+                        baseRadius: Math.random() * 1.8 + 0.6,
+                        vx: (Math.random() - 0.5) * 0.25,
+                        vy: (Math.random() - 0.5) * 0.25,
+                        alpha: Math.random() * 0.6 + 0.25,
+                        twinkleSpeed: Math.random() * 0.015 + 0.005,
+                        color: isGold ? '237, 208, 123' : '255, 255, 255'
+                    });
+                }
+            }
+
+            window.addEventListener('resize', resizeHeroCanvas);
+            resizeHeroCanvas();
+
+            heroCanvas.parentElement.addEventListener('mousemove', (e) => {
+                const rect = heroCanvas.getBoundingClientRect();
+                mouse.x = e.clientX - rect.left;
+                mouse.y = e.clientY - rect.top;
+            });
+            heroCanvas.parentElement.addEventListener('mouseleave', () => {
+                mouse.x = -1000;
+                mouse.y = -1000;
+            });
+
+            function animateHeroStars() {
+                hCtx.clearRect(0, 0, hWidth, hHeight);
+
+                for (let i = 0; i < stars.length; i++) {
+                    const s = stars[i];
+                    s.x += s.vx;
+                    s.y += s.vy;
+
+                    if (s.x < 0) s.x = hWidth;
+                    if (s.x > hWidth) s.x = 0;
+                    if (s.y < 0) s.y = hHeight;
+                    if (s.y > hHeight) s.y = 0;
+
+                    // Gentle twinkle
+                    s.alpha += s.twinkleSpeed;
+                    if (s.alpha > 0.95 || s.alpha < 0.2) s.twinkleSpeed *= -1;
+
+                    // React to mouse (brighten & subtle repel)
+                    const dx = s.x - mouse.x;
+                    const dy = s.y - mouse.y;
+                    const dist = Math.sqrt(dx * dx + dy * dy);
+                    let r = s.baseRadius;
+                    let a = s.alpha;
+
+                    if (dist < mouse.radius) {
+                        const factor = 1 - dist / mouse.radius;
+                        r += factor * 1.6;
+                        a = Math.min(1, a + factor * 0.5);
+                        s.x += (dx / dist) * factor * 0.5;
+                        s.y += (dy / dist) * factor * 0.5;
+                    }
+
+                    // Draw star
+                    hCtx.beginPath();
+                    hCtx.arc(s.x, s.y, r, 0, Math.PI * 2);
+                    hCtx.fillStyle = `rgba(${s.color}, ${a})`;
+                    hCtx.fill();
+
+                    // Faint connecting constellation lines
+                    for (let j = i + 1; j < stars.length; j++) {
+                        const s2 = stars[j];
+                        const ldx = s.x - s2.x;
+                        const ldy = s.y - s2.y;
+                        const ldist = Math.sqrt(ldx * ldx + ldy * ldy);
+                        if (ldist < 110) {
+                            hCtx.beginPath();
+                            hCtx.moveTo(s.x, s.y);
+                            hCtx.lineTo(s2.x, s2.y);
+                            hCtx.strokeStyle = `rgba(228, 185, 75, ${0.12 * (1 - ldist / 110)})`;
+                            hCtx.lineWidth = 0.6;
+                            hCtx.stroke();
+                        }
+                    }
+                }
+                requestAnimationFrame(animateHeroStars);
+            }
+            animateHeroStars();
+        }
+
+        // --- 5. "هالة النور والتناغم": Soft Light Aura + Stardust Trail ---
+        if (!prefersReducedMotion) {
+            const aura = document.getElementById('mouse-aura');
+            const trailCanvas = document.getElementById('stardust-canvas');
+            const tCtx = trailCanvas.getContext('2d');
+            let tParticles = [];
+            let auraX = window.innerWidth / 2;
+            let auraY = window.innerHeight / 2;
+            let targetX = auraX;
+            let targetY = auraY;
+            let lastSpawn = 0;
+
+            function resizeTrailCanvas() {
+                trailCanvas.width = window.innerWidth;
+                trailCanvas.height = window.innerHeight;
+            }
+            window.addEventListener('resize', resizeTrailCanvas);
+            resizeTrailCanvas();
+
+            window.addEventListener('mousemove', (e) => {
+                targetX = e.clientX;
+                targetY = e.clientY;
+                aura.style.opacity = '1';
+
+                const now = performance.now();
+                if (now - lastSpawn > 32) {
+                    lastSpawn = now;
+                    tParticles.push({
+                        x: e.clientX + (Math.random() - 0.5) * 12,
+                        y: e.clientY + (Math.random() - 0.5) * 12,
+                        vx: (Math.random() - 0.5) * 0.6,
+                        vy: (Math.random() - 0.5) * 0.6 - 0.35,
+                        size: Math.random() * 2.2 + 0.8,
+                        life: 1,
+                        decay: Math.random() * 0.02 + 0.015,
+                        color: Math.random() > 0.35 ? '228, 185, 75' : '255, 255, 255'
+                    });
+                }
+            });
+
+            document.addEventListener('mouseleave', () => {
+                aura.style.opacity = '0';
+            });
+
+            function animateAuraAndTrail() {
+                // Smooth follow for spotlight aura
+                auraX += (targetX - auraX) * 0.12;
+                auraY += (targetY - auraY) * 0.12;
+                aura.style.transform = `translate(${auraX}px, ${auraY}px) translate(-50%, -50%)`;
+
+                // Stardust trail particles
+                tCtx.clearRect(0, 0, trailCanvas.width, trailCanvas.height);
+                for (let i = tParticles.length - 1; i >= 0; i--) {
+                    const p = tParticles[i];
+                    p.x += p.vx;
+                    p.y += p.vy;
+                    p.life -= p.decay;
+
+                    if (p.life <= 0) {
+                        tParticles.splice(i, 1);
+                        continue;
+                    }
+
+                    tCtx.beginPath();
+                    tCtx.arc(p.x, p.y, p.size * p.life, 0, Math.PI * 2);
+                    tCtx.fillStyle = `rgba(${p.color}, ${p.life * 0.75})`;
+                    tCtx.fill();
+                }
+
+                requestAnimationFrame(animateAuraAndTrail);
+            }
+            animateAuraAndTrail();
+        }
+
+        // --- 6. Subtle 3D Tilt & Glare on Feature Cards ---
+        if (!prefersReducedMotion) {
+            document.querySelectorAll('.tilt-card').forEach(card => {
+                const glare = card.querySelector('.card-glare');
+                card.addEventListener('mousemove', (e) => {
+                    const rect = card.getBoundingClientRect();
+                    const x = e.clientX - rect.left;
+                    const y = e.clientY - rect.top;
+                    const centerX = rect.width / 2;
+                    const centerY = rect.height / 2;
+                    const rotateX = ((y - centerY) / centerY) * -6;
+                    const rotateY = ((x - centerX) / centerX) * 6;
+
+                    card.style.transform = `perspective(900px) rotateX(${rotateX}deg) rotateY(${rotateY}deg) scale3d(1.02, 1.02, 1.02)`;
+                    if (glare) {
+                        const px = (x / rect.width) * 100;
+                        const py = (y / rect.height) * 100;
+                        glare.style.background = `radial-gradient(circle at ${px}% ${py}%, rgba(255,255,255,0.45) 0%, rgba(228,185,75,0.12) 40%, transparent 75%)`;
+                    }
+                });
+
+                card.addEventListener('mouseleave', () => {
+                    card.style.transform = `perspective(900px) rotateX(0deg) rotateY(0deg) scale3d(1, 1, 1)`;
+                });
+            });
+        }
+
+        // --- 7. Smooth Magnetic Pull on Primary CTA Buttons ---
+        if (!prefersReducedMotion) {
+            document.querySelectorAll('.magnetic-btn').forEach(btn => {
+                btn.addEventListener('mousemove', (e) => {
+                    const rect = btn.getBoundingClientRect();
+                    const x = e.clientX - rect.left - rect.width / 2;
+                    const y = e.clientY - rect.top - rect.height / 2;
+                    btn.style.transform = `translate(${x * 0.18}px, ${y * 0.18}px)`;
+                });
+                btn.addEventListener('mouseleave', () => {
+                    btn.style.transform = `translate(0px, 0px)`;
+                });
+            });
+        }
+    </script>
+</body>
+</html>
