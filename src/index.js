@@ -185,6 +185,7 @@ export default {
       if (path === "/login" && request.method === "GET") return asset(request, env, "/login.html");
       if (path === "/register" && request.method === "GET") return asset(request, env, "/register.html");
       if (path === "/privacy" && request.method === "GET") return asset(request, env, "/privacy.html");
+      if (path === "/data-deletion" && request.method === "GET") return asset(request, env, "/data-deletion.html");
       if (path === "/quran") {
         if (!await currentUser(request, env)) return Response.redirect(new URL("/login", request.url), 302);
         return asset(request, env, "/quran.html");
@@ -229,6 +230,16 @@ export default {
         await env.DB.prepare("DELETE FROM connections WHERE user_id=? AND provider=?").bind(user.user_id, body.provider).run();
         await env.DB.prepare("DELETE FROM stats_cache WHERE user_id=?").bind(user.user_id).run();
         return json({ ok: true });
+      }
+      if (path === "/api/delete-account" && request.method === "POST") {
+        const body = await request.json();
+        if (body.confirm !== "DELETE") return json({ error: "لم يتم تأكيد حذف الحساب." }, 400);
+        await env.DB.prepare("DELETE FROM sessions WHERE user_id=?").bind(user.user_id).run();
+        await env.DB.prepare("DELETE FROM oauth_states WHERE user_id=?").bind(user.user_id).run();
+        await env.DB.prepare("DELETE FROM connections WHERE user_id=?").bind(user.user_id).run();
+        await env.DB.prepare("DELETE FROM stats_cache WHERE user_id=?").bind(user.user_id).run();
+        await env.DB.prepare("DELETE FROM users WHERE id=?").bind(user.user_id).run();
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json", "set-cookie": clearCookie(), "cache-control": "no-store" } });
       }
       if (path === "/api/connection-status") {
         const rows = await env.DB.prepare("SELECT provider FROM connections WHERE user_id=?").bind(user.user_id).all();
