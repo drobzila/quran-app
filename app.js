@@ -9,6 +9,7 @@ const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 const production = process.env.NODE_ENV === "production";
 const configuredSessionSecret = process.env.SESSION_SECRET;
+if (production) app.set("trust proxy", 1);
 if (configuredSessionSecret && configuredSessionSecret.length < 32) {
   throw new Error("SESSION_SECRET must contain at least 32 characters.");
 }
