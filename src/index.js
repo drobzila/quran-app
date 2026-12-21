@@ -181,18 +181,18 @@ export default {
       const url = new URL(request.url), path = url.pathname;
       if (request.method !== "GET" && !sameOrigin(request)) return json({ error: "طلب غير مسموح." }, 403);
       if (path === "/health") return json({ ok: true, service: "nasamat-cloudflare" });
-      if (path === "/") return asset(request, env, "/index.html");
-      if (path === "/login" && request.method === "GET") return asset(request, env, "/login.html");
-      if (path === "/register" && request.method === "GET") return asset(request, env, "/register.html");
-      if (path === "/privacy" && request.method === "GET") return asset(request, env, "/privacy.html");
-      if (path === "/data-deletion" && request.method === "GET") return asset(request, env, "/data-deletion.html");
+      if (path === "/") return asset(request, env, "/");
+      if (path === "/login" && request.method === "GET") return asset(request, env, "/login");
+      if (path === "/register" && request.method === "GET") return asset(request, env, "/register");
+      if (path === "/privacy" && request.method === "GET") return asset(request, env, "/privacy");
+      if (path === "/data-deletion" && request.method === "GET") return asset(request, env, "/data-deletion");
       if (path === "/quran") {
         if (!await currentUser(request, env)) return Response.redirect(new URL("/login", request.url), 302);
-        return asset(request, env, "/quran.html");
+        return asset(request, env, "/quran");
       }
       if (path === "/dashboard") {
         if (!await currentUser(request, env)) return Response.redirect(new URL("/login", request.url), 302);
-        return asset(request, env, "/dashboard.html");
+        return asset(request, env, "/dashboard");
       }
       if (path === "/register" && request.method === "POST") {
         const form = await request.formData(), username = String(form.get("username") || "").trim(), password = String(form.get("password") || "");
