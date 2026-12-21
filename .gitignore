@@ -2,5 +2,6 @@ node_modules/
 users.db
 users.db-shm
 users.db-wal
+*.db
 .env
 .DS_Store
