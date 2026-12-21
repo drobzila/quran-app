@@ -46,7 +46,7 @@ async function setSession(userId, env) {
 function clearCookie() { return `${COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`; }
 function sameOrigin(request) {
   const origin = request.headers.get("Origin");
-  return !origin || origin === new URL(request.url).origin;
+  return origin === new URL(request.url).origin;
 }
 async function asset(request, env, path) {
   return env.ASSETS.fetch(new Request(new URL(path, request.url), request));
