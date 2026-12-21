@@ -12,9 +12,3 @@ binding = "DB"
 database_name = "nasamat-quran"
 database_id = "REPLACE_WITH_D1_DATABASE_ID"
 migrations_dir = "migrations"
-
-[vars]
-META_GRAPH_VERSION = "vXX.X"
-# Set GOOGLE_REDIRECT_URI and META_REDIRECT_URI to:
-# https://YOUR-WORKER.workers.dev/oauth/youtube/callback
-# https://YOUR-WORKER.workers.dev/oauth/meta/callback
