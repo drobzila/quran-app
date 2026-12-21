@@ -1,0 +1,255 @@
+const COOKIE = "nasamat.sid";
+const SESSION_TTL = 60 * 60 * 24 * 14;
+const CACHE_TTL = 15 * 60;
+
+const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+const html = (body, status = 200) => new Response(body, { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+const b64url = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+const fromB64url = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), c => c.charCodeAt(0));
+const randomToken = (n = 32) => b64url(crypto.getRandomValues(new Uint8Array(n)));
+const sha = async (s) => b64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)));
+const enc = new TextEncoder();
+
+async function hmac(value, secret) {
+  const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return b64url(await crypto.subtle.sign("HMAC", key, enc.encode(value)));
+}
+async function passwordHash(password, salt = randomToken(16)) {
+  const key = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt: enc.encode(salt), iterations: 150000, hash: "SHA-256" }, key, 256);
+  return { salt, hash: b64url(bits) };
+}
+async function verifyPassword(password, salt, expected) {
+  const actual = (await passwordHash(password, salt)).hash;
+  return actual === expected;
+}
+function cookies(request) {
+  return Object.fromEntries((request.headers.get("Cookie") || "").split(";").map(v => v.trim()).filter(Boolean).map(v => {
+    const i = v.indexOf("="); return [v.slice(0, i), v.slice(i + 1)];
+  }));
+}
+async function currentUser(request, env) {
+  const raw = cookies(request)[COOKIE];
+  if (!raw || !env.SESSION_SECRET) return null;
+  const [token, signature] = raw.split(".");
+  if (!token || !signature || await hmac(token, env.SESSION_SECRET) !== signature) return null;
+  const row = await env.DB.prepare("SELECT s.user_id, u.username FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?").bind(await sha(token), Date.now()).first();
+  return row || null;
+}
+async function setSession(userId, env) {
+  requireEnv(env, ["SESSION_SECRET"]);
+  const token = randomToken();
+  const expires = Date.now() + SESSION_TTL * 1000;
+  await env.DB.prepare("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)").bind(await sha(token), userId, expires).run();
+  return `${COOKIE}=${token}.${await hmac(token, env.SESSION_SECRET)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_TTL}`;
+}
+function clearCookie() { return `${COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`; }
+function sameOrigin(request) {
+  const origin = request.headers.get("Origin");
+  return !origin || origin === new URL(request.url).origin;
+}
+async function asset(request, env, path) {
+  return env.ASSETS.fetch(new Request(new URL(path, request.url), request));
+}
+function requireEnv(env, names) {
+  const missing = names.filter(n => !env[n]);
+  if (missing.length) throw new Error("إعدادات الربط غير مكتملة: " + missing.join(", "));
+}
+async function encryptObject(value, env) {
+  const raw = env.TOKEN_ENCRYPTION_KEY;
+  if (!raw || !/^[a-f0-9]{64}$/i.test(raw)) throw new Error("TOKEN_ENCRYPTION_KEY must be 64 hex characters.");
+  const keyBytes = Uint8Array.from(raw.match(/.{2}/g), x => parseInt(x, 16));
+  const key = await crypto.subtle.importKey("raw", keyBytes, "AES-GCM", false, ["encrypt"]);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, enc.encode(JSON.stringify(value)));
+  return b64url(iv) + "." + b64url(cipher);
+}
+async function decryptObject(value, env) {
+  const [ivText, cipherText] = value.split(".");
+  const raw = env.TOKEN_ENCRYPTION_KEY;
+  const keyBytes = Uint8Array.from(raw.match(/.{2}/g), x => parseInt(x, 16));
+  const key = await crypto.subtle.importKey("raw", keyBytes, "AES-GCM", false, ["decrypt"]);
+  const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: fromB64url(ivText) }, key, fromB64url(cipherText));
+  return JSON.parse(new TextDecoder().decode(plain));
+}
+async function saveConnection(userId, provider, payload, env) {
+  const encrypted = await encryptObject(payload, env);
+  await env.DB.prepare("INSERT INTO connections(user_id,provider,encrypted_payload,updated_at) VALUES(?,?,?,?) ON CONFLICT(user_id,provider) DO UPDATE SET encrypted_payload=excluded.encrypted_payload,updated_at=excluded.updated_at")
+    .bind(userId, provider, encrypted, Date.now()).run();
+}
+async function getConnection(userId, provider, env) {
+  const row = await env.DB.prepare("SELECT encrypted_payload FROM connections WHERE user_id=? AND provider=?").bind(userId, provider).first();
+  return row ? decryptObject(row.encrypted_payload, env) : null;
+}
+async function startOAuth(request, env, user, provider) {
+  const state = randomToken(32);
+  await env.DB.prepare("INSERT INTO oauth_states(state,user_id,provider,expires_at) VALUES(?,?,?,?)").bind(state, user.user_id, provider, Date.now() + 10 * 60 * 1000).run();
+  const u = new URL(request.url);
+  if (provider === "youtube") {
+    requireEnv(env, ["GOOGLE_CLIENT_ID", "GOOGLE_REDIRECT_URI"]);
+    const target = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+    target.search = new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, redirect_uri: env.GOOGLE_REDIRECT_URI, response_type: "code", scope: "https://www.googleapis.com/auth/youtube.readonly", access_type: "offline", prompt: "consent", state }).toString();
+    return Response.redirect(target.toString(), 302);
+  }
+  requireEnv(env, ["META_APP_ID", "META_REDIRECT_URI", "META_GRAPH_VERSION"]);
+  const target = new URL("https://www.facebook.com/" + env.META_GRAPH_VERSION + "/dialog/oauth");
+  target.search = new URLSearchParams({ client_id: env.META_APP_ID, redirect_uri: env.META_REDIRECT_URI, response_type: "code", scope: "pages_show_list,pages_read_engagement,instagram_basic", state }).toString();
+  return Response.redirect(target.toString(), 302);
+}
+async function oauthCallback(request, env, provider) {
+  const u = new URL(request.url), state = u.searchParams.get("state"), code = u.searchParams.get("code");
+  if (!state || !code) return html("فشل التحقق من موافقة المنصة. أعد المحاولة من لوحة الإحصائيات.", 400);
+  const row = await env.DB.prepare("SELECT user_id FROM oauth_states WHERE state=? AND provider=? AND expires_at>?").bind(state, provider, Date.now()).first();
+  if (!row) return html("انتهت صلاحية عملية الربط. ارجع إلى لوحة الإحصائيات وأعد المحاولة.", 400);
+  const signedIn = await currentUser(request, env);
+  if (!signedIn || signedIn.user_id !== row.user_id) return html("جلسة الدخول لا تطابق الحساب الذي بدأ الربط. سجّل الدخول إلى الحساب الصحيح ثم أعد المحاولة.", 403);
+  await env.DB.prepare("DELETE FROM oauth_states WHERE state=?").bind(state).run();
+  if (provider === "youtube") {
+    requireEnv(env, ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI"]);
+    const tokenRes = await fetch("https://oauth2.googleapis.com/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ code, client_id: env.GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_CLIENT_SECRET, redirect_uri: env.GOOGLE_REDIRECT_URI, grant_type: "authorization_code" }) });
+    const token = await tokenRes.json();
+    if (!tokenRes.ok) throw new Error("تعذر إكمال ربط YouTube: " + (token.error_description || token.error || "OAuth error"));
+    const previous = await getConnection(row.user_id, provider, env);
+    await saveConnection(row.user_id, provider, { access_token: token.access_token, refresh_token: token.refresh_token || previous?.refresh_token, expires_at: Date.now() + (token.expires_in || 3600) * 1000 }, env);
+  } else {
+    requireEnv(env, ["META_APP_ID", "META_APP_SECRET", "META_REDIRECT_URI", "META_GRAPH_VERSION"]);
+    const tokenUrl = new URL("https://graph.facebook.com/" + env.META_GRAPH_VERSION + "/oauth/access_token");
+    tokenUrl.search = new URLSearchParams({ client_id: env.META_APP_ID, client_secret: env.META_APP_SECRET, redirect_uri: env.META_REDIRECT_URI, code }).toString();
+    const tokenRes = await fetch(tokenUrl);
+    const token = await tokenRes.json();
+    if (!tokenRes.ok || !token.access_token) throw new Error("تعذر إكمال ربط Meta: " + (token.error?.message || "OAuth error"));
+    const longUrl = new URL("https://graph.facebook.com/" + env.META_GRAPH_VERSION + "/oauth/access_token");
+    longUrl.search = new URLSearchParams({ grant_type: "fb_exchange_token", client_id: env.META_APP_ID, client_secret: env.META_APP_SECRET, fb_exchange_token: token.access_token }).toString();
+    const longRes = await fetch(longUrl), longToken = await longRes.json();
+    const userToken = longRes.ok && longToken.access_token ? longToken.access_token : token.access_token;
+    const pagesUrl = new URL("https://graph.facebook.com/" + env.META_GRAPH_VERSION + "/me/accounts");
+    pagesUrl.search = new URLSearchParams({ fields: "id,name,access_token,fan_count,instagram_business_account{id,username,followers_count,media_count}", access_token: userToken }).toString();
+    const pagesRes = await fetch(pagesUrl), pages = await pagesRes.json();
+    if (!pagesRes.ok) throw new Error("تعذر قراءة صفحات Meta: " + (pages.error?.message || "API error"));
+    const page = (pages.data || []).find(p => p.instagram_business_account) || (pages.data || [])[0];
+    if (!page) throw new Error("لم يتم العثور على صفحة Facebook متاحة لهذا الحساب. تحقق من صلاحيات التطبيق وربط Instagram بصفحة.");
+    await saveConnection(row.user_id, provider, { page_id: page.id, page_name: page.name, page_token: page.access_token, page_followers: page.fan_count ?? null, instagram: page.instagram_business_account || null }, env);
+  }
+  return Response.redirect(new URL("/dashboard?connected=" + provider, request.url).toString(), 302);
+}
+async function googleToken(connection, env) {
+  if (connection.expires_at > Date.now() + 120000) return connection;
+  if (!connection.refresh_token) throw new Error("انتهت صلاحية YouTube. أعد ربط القناة.");
+  const response = await fetch("https://oauth2.googleapis.com/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_CLIENT_SECRET, refresh_token: connection.refresh_token, grant_type: "refresh_token" }) });
+  const data = await response.json();
+  if (!response.ok) throw new Error("تعذر تحديث صلاحية YouTube.");
+  const next = { ...connection, access_token: data.access_token, expires_at: Date.now() + (data.expires_in || 3600) * 1000 };
+  return next;
+}
+async function fetchStats(userId, env, force = false) {
+  const cached = await env.DB.prepare("SELECT payload,updated_at FROM stats_cache WHERE user_id=?").bind(userId).first();
+  if (!force && cached && Date.now() - cached.updated_at < CACHE_TTL) return { ...JSON.parse(cached.payload), cached: true, updatedAt: cached.updated_at };
+  const result = { youtube: { connected: false }, instagram: { connected: false }, facebook: { connected: false }, updatedAt: Date.now(), cached: false };
+  const yt = await getConnection(userId, "youtube", env);
+  if (yt) {
+    const fresh = await googleToken(yt, env);
+    if (fresh !== yt) await saveConnection(userId, "youtube", fresh, env);
+    const response = await fetch("https://www.googleapis.com/youtube/v3/channels?part=snippet,statistics&mine=true", { headers: { authorization: "Bearer " + fresh.access_token } });
+    const data = await response.json();
+    if (!response.ok) throw new Error("تعذر جلب إحصائيات YouTube: " + (data.error?.message || "API error"));
+    const channel = data.items?.[0];
+    result.youtube = channel ? { connected: true, name: channel.snippet?.title, image: channel.snippet?.thumbnails?.default?.url, subscribers: channel.statistics?.hiddenSubscriberCount ? null : Number(channel.statistics?.subscriberCount || 0), views: Number(channel.statistics?.viewCount || 0), videos: Number(channel.statistics?.videoCount || 0) } : { connected: true, error: "لم يتم العثور على قناة في حساب Google هذا." };
+  }
+  const meta = await getConnection(userId, "meta", env);
+  if (meta) {
+    const v = env.META_GRAPH_VERSION;
+    const pageUrl = new URL("https://graph.facebook.com/" + v + "/" + meta.page_id);
+    pageUrl.search = new URLSearchParams({ fields: "id,name,fan_count", access_token: meta.page_token }).toString();
+    const pageRes = await fetch(pageUrl), page = await pageRes.json();
+    if (!pageRes.ok) throw new Error("تعذر جلب إحصائيات Facebook: " + (page.error?.message || "API error"));
+    result.facebook = { connected: true, name: page.name || meta.page_name, followers: Number(page.fan_count ?? meta.page_followers ?? 0) };
+    if (meta.instagram?.id) {
+      const igUrl = new URL("https://graph.facebook.com/" + v + "/" + meta.instagram.id);
+      igUrl.search = new URLSearchParams({ fields: "id,username,followers_count,media_count,profile_picture_url", access_token: meta.page_token }).toString();
+      const igRes = await fetch(igUrl), ig = await igRes.json();
+      if (!igRes.ok) throw new Error("تعذر جلب إحصائيات Instagram: " + (ig.error?.message || "API error"));
+      result.instagram = { connected: true, name: ig.username || meta.instagram.username, image: ig.profile_picture_url, followers: Number(ig.followers_count || 0), posts: Number(ig.media_count || 0) };
+    }
+  }
+  await env.DB.prepare("INSERT INTO stats_cache(user_id,payload,updated_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at").bind(userId, JSON.stringify(result), result.updatedAt).run();
+  return result;
+}
+export default {
+  async fetch(request, env) {
+    try {
+      if (!env.DB || !env.ASSETS) return new Response("Cloudflare bindings DB/ASSETS are required.", { status: 500 });
+      const url = new URL(request.url), path = url.pathname;
+      if (request.method !== "GET" && !sameOrigin(request)) return json({ error: "طلب غير مسموح." }, 403);
+      if (path === "/health") return json({ ok: true, service: "nasamat-cloudflare" });
+      if (path === "/") return asset(request, env, "/index.html");
+      if (path === "/login" && request.method === "GET") return asset(request, env, "/login.html");
+      if (path === "/register" && request.method === "GET") return asset(request, env, "/register.html");
+      if (path === "/privacy" && request.method === "GET") return asset(request, env, "/privacy.html");
+      if (path === "/data-deletion" && request.method === "GET") return asset(request, env, "/data-deletion.html");
+      if (path === "/quran") {
+        if (!await currentUser(request, env)) return Response.redirect(new URL("/login", request.url), 302);
+        return asset(request, env, "/quran.html");
+      }
+      if (path === "/dashboard") {
+        if (!await currentUser(request, env)) return Response.redirect(new URL("/login", request.url), 302);
+        return asset(request, env, "/dashboard.html");
+      }
+      if (path === "/register" && request.method === "POST") {
+        const form = await request.formData(), username = String(form.get("username") || "").trim(), password = String(form.get("password") || "");
+        if (!/^[\p{L}\p{N}_.-]{3,30}$/u.test(username) || password.length < 10 || new TextEncoder().encode(password).length > 128) return Response.redirect(new URL("/register?error=invalid", request.url), 303);
+        const pass = await passwordHash(password);
+        try {
+          const created = await env.DB.prepare("INSERT INTO users(username,password_hash,password_salt,created_at) VALUES(?,?,?,?)").bind(username, pass.hash, pass.salt, Date.now()).run();
+          return new Response(null, { status: 303, headers: { location: "/dashboard", "set-cookie": await setSession(created.meta.last_row_id, env) } });
+        } catch { return Response.redirect(new URL("/register?error=exists", request.url), 303); }
+      }
+      if (path === "/login" && request.method === "POST") {
+        const form = await request.formData(), username = String(form.get("username") || "").trim(), password = String(form.get("password") || "");
+        const user = await env.DB.prepare("SELECT id,username,password_hash,password_salt FROM users WHERE username=?").bind(username).first();
+        if (!user || !(await verifyPassword(password, user.password_salt, user.password_hash))) return Response.redirect(new URL("/login?error=1", request.url), 303);
+        return new Response(null, { status: 303, headers: { location: "/dashboard", "set-cookie": await setSession(user.id, env) } });
+      }
+      const user = await currentUser(request, env);
+      if (path === "/logout" && request.method === "POST") {
+        if (user) { const token = cookies(request)[COOKIE]?.split(".")[0]; if (token) await env.DB.prepare("DELETE FROM sessions WHERE token_hash=?").bind(await sha(token)).run(); }
+        return new Response(null, { status: 303, headers: { location: "/login", "set-cookie": clearCookie() } });
+      }
+      if (path.startsWith("/api/") || path.startsWith("/connect/") || path.startsWith("/oauth/")) {
+        if (!user) return json({ error: "يرجى تسجيل الدخول." }, 401);
+      }
+      if (path === "/api/me") return json({ username: user.username });
+      if (path === "/api/stats" && request.method === "GET") return json(await fetchStats(user.user_id, env));
+      if (path === "/api/refresh" && request.method === "POST") return json(await fetchStats(user.user_id, env, true));
+      if (path === "/connect/youtube") return startOAuth(request, env, user, "youtube");
+      if (path === "/connect/meta") return startOAuth(request, env, user, "meta");
+      if (path === "/oauth/youtube/callback") return oauthCallback(request, env, "youtube");
+      if (path === "/oauth/meta/callback") return oauthCallback(request, env, "meta");
+      if (path === "/api/disconnect" && request.method === "POST") {
+        const body = await request.json();
+        if (!["youtube", "meta"].includes(body.provider)) return json({ error: "منصة غير معروفة." }, 400);
+        await env.DB.prepare("DELETE FROM connections WHERE user_id=? AND provider=?").bind(user.user_id, body.provider).run();
+        await env.DB.prepare("DELETE FROM stats_cache WHERE user_id=?").bind(user.user_id).run();
+        return json({ ok: true });
+      }
+      if (path === "/api/delete-account" && request.method === "POST") {
+        const body = await request.json();
+        if (body.confirm !== "DELETE") return json({ error: "لم يتم تأكيد حذف الحساب." }, 400);
+        await env.DB.prepare("DELETE FROM sessions WHERE user_id=?").bind(user.user_id).run();
+        await env.DB.prepare("DELETE FROM oauth_states WHERE user_id=?").bind(user.user_id).run();
+        await env.DB.prepare("DELETE FROM connections WHERE user_id=?").bind(user.user_id).run();
+        await env.DB.prepare("DELETE FROM stats_cache WHERE user_id=?").bind(user.user_id).run();
+        await env.DB.prepare("DELETE FROM users WHERE id=?").bind(user.user_id).run();
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json", "set-cookie": clearCookie(), "cache-control": "no-store" } });
+      }
+      if (path === "/api/connection-status") {
+        const rows = await env.DB.prepare("SELECT provider FROM connections WHERE user_id=?").bind(user.user_id).all();
+        const connected = new Set((rows.results || []).map(r => r.provider));
+        return json({ youtube: connected.has("youtube"), meta: connected.has("meta") });
+      }
+      return new Response("Not found", { status: 404 });
+    } catch (error) {
+      console.error(error);
+      return json({ error: error.message || "حدث خطأ غير متوقع." }, 500);
+    }
+  }
+};
