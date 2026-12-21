@@ -39,7 +39,14 @@ wrangler secret put META_GRAPH_VERSION
 wrangler deploy
 ```
 
-أنشئ SESSION_SECRET عشوائياً بطول 48 بايت، وTOKEN_ENCRYPTION_KEY من 32 بايت عشوائية ممثلة بـ64 خانة hex بالضبط. يمكن توليدهما باستخدام Node.js عبر crypto.randomBytes. أدخل القيم مباشرة في موجه Wrangler ولا تحفظها في Git أو ترسلها في المحادثة.
+ولّد قيمتين عشوائيتين في PowerShell باستخدام Node.js، ثم الصق كل قيمة عند طلب Wrangler لها (الأولى 48 بايت، والثانية 32 بايت = 64 خانة hex):
+
+```powershell
+node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+```
+
+استخدم الناتج الأول لـ SESSION_SECRET والثاني لـ TOKEN_ENCRYPTION_KEY. لا تحفظهما في Git أو ترسلهما في المحادثة.
 
 انشر Worker أول مرة بعد إعداد D1 والأسرار الأساسية للحصول على نطاق workers.dev، ثم استخدم عنوانه الفعلي كعنوان Redirect:
 - `https://YOUR-WORKER.workers.dev/oauth/youtube/callback`
