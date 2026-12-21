@@ -1,0 +1,25 @@
+name: Cloudflare Worker checks
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [feat/cloudflare-free-workers-d1]
+
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check Worker syntax
+        run: node --check src/index.js
+      - name: Validate migration and deployment files
+        run: |
+          test -s migrations/0001_init.sql
+          test -s wrangler.toml
+          test -s public/dashboard.html
+          grep -q 'binding = "DB"' wrangler.toml
+          grep -q 'binding = "ASSETS"' wrangler.toml
