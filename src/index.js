@@ -37,6 +37,7 @@ async function currentUser(request, env) {
   return row || null;
 }
 async function setSession(userId, env) {
+  requireEnv(env, ["SESSION_SECRET"]);
   const token = randomToken();
   const expires = Date.now() + SESSION_TTL * 1000;
   await env.DB.prepare("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)").bind(await sha(token), userId, expires).run();
@@ -92,7 +93,7 @@ async function startOAuth(request, env, user, provider) {
   }
   requireEnv(env, ["META_APP_ID", "META_REDIRECT_URI", "META_GRAPH_VERSION"]);
   const target = new URL("https://www.facebook.com/" + env.META_GRAPH_VERSION + "/dialog/oauth");
-  target.search = new URLSearchParams({ client_id: env.META_APP_ID, redirect_uri: env.META_REDIRECT_URI, response_type: "code", scope: "pages_show_list,pages_read_engagement,instagram_basic,read_insights", state }).toString();
+  target.search = new URLSearchParams({ client_id: env.META_APP_ID, redirect_uri: env.META_REDIRECT_URI, response_type: "code", scope: "pages_show_list,pages_read_engagement,instagram_basic", state }).toString();
   return Response.redirect(target.toString(), 302);
 }
 async function oauthCallback(request, env, provider) {
@@ -183,6 +184,7 @@ export default {
       if (path === "/") return asset(request, env, "/index.html");
       if (path === "/login" && request.method === "GET") return asset(request, env, "/login.html");
       if (path === "/register" && request.method === "GET") return asset(request, env, "/register.html");
+      if (path === "/privacy" && request.method === "GET") return asset(request, env, "/privacy.html");
       if (path === "/quran") {
         if (!await currentUser(request, env)) return Response.redirect(new URL("/login", request.url), 302);
         return asset(request, env, "/quran.html");
