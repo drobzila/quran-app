@@ -25,7 +25,7 @@ wrangler login
 wrangler d1 create nasamat-quran
 ```
 
-انسخ `database_id` الناتج إلى `wrangler.toml` مكان `REPLACE_WITH_D1_DATABASE_ID`. أنشئ قاعدة البيانات محلياً وبعيداً:
+انسخ `database_id` الناتج إلى `wrangler.toml` مكان `REPLACE_WITH_D1_DATABASE_ID`. أنشئ قاعدة البيانات عن بُعد:
 
 ```sh
 wrangler d1 execute nasamat-quran --remote --file=./migrations/0001_init.sql
@@ -40,17 +40,20 @@ wrangler secret put META_REDIRECT_URI
 wrangler secret put META_GRAPH_VERSION
 ```
 
-أنشئ مفتاح جلسات عشوائياً طويلاً، ومفتاح تشفير AES-256 من 64 خانة hex. لا تضع الأسرار في Git أو ترسلها في المحادثة.
+أنشئ SESSION_SECRET عشوائياً بطول 48 بايت، وTOKEN_ENCRYPTION_KEY من 32 بايت عشوائية ممثلة بـ64 خانة hex بالضبط. يمكن توليدهما باستخدام Node.js عبر crypto.randomBytes. أدخل القيم مباشرة في موجه Wrangler ولا تحفظها في Git أو ترسلها في المحادثة.
 
-بعد إنشاء Worker أول مرة، استخدم عنوانه الفعلي كعنوان Redirect:
+انشر Worker أول مرة بعد إعداد D1 والأسرار الأساسية للحصول على نطاق workers.dev، ثم استخدم عنوانه الفعلي كعنوان Redirect:
 - `https://YOUR-WORKER.workers.dev/oauth/youtube/callback`
 - `https://YOUR-WORKER.workers.dev/oauth/meta/callback`
 
-أضف العنوانين حرفياً إلى إعدادات OAuth في Google وMeta، ثم حدّث قيمتي redirect URI في Worker. يجب ضبط `META_GRAPH_VERSION` على إصدار Graph API المتاح لتطبيق Meta لديك، لا تترك القيمة الافتراضية `vXX.X`.
+أضف العنوانين حرفياً إلى إعدادات OAuth في Google وMeta، ثم حدّث قيمتي redirect URI في Worker. يجب ضبط `META_GRAPH_VERSION` على إصدار Graph API المتاح لتطبيق Meta لديك، استخدم إصدار Graph API الفعلي المعتمد في تطبيق Meta لديك.
 
-ثم:
+ثم أضف Redirect URIs في لوحتي Google وMeta، وأدخل العنوانين النهائيين كأسرار Wrangler، ثم انشر مجدداً:
 
 ```sh
+wrangler secret put GOOGLE_REDIRECT_URI
+wrangler secret put META_REDIRECT_URI
+wrangler secret put META_GRAPH_VERSION
 wrangler deploy
 ```
 
