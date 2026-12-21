@@ -100,6 +100,8 @@ async function oauthCallback(request, env, provider) {
   if (!state || !code) return html("فشل التحقق من موافقة المنصة. أعد المحاولة من لوحة الإحصائيات.", 400);
   const row = await env.DB.prepare("SELECT user_id FROM oauth_states WHERE state=? AND provider=? AND expires_at>?").bind(state, provider, Date.now()).first();
   if (!row) return html("انتهت صلاحية عملية الربط. ارجع إلى لوحة الإحصائيات وأعد المحاولة.", 400);
+  const signedIn = await currentUser(request, env);
+  if (!signedIn || signedIn.user_id !== row.user_id) return html("جلسة الدخول لا تطابق الحساب الذي بدأ الربط. سجّل الدخول إلى الحساب الصحيح ثم أعد المحاولة.", 403);
   await env.DB.prepare("DELETE FROM oauth_states WHERE state=?").bind(state).run();
   if (provider === "youtube") {
     requireEnv(env, ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI"]);
@@ -115,8 +117,12 @@ async function oauthCallback(request, env, provider) {
     const tokenRes = await fetch(tokenUrl);
     const token = await tokenRes.json();
     if (!tokenRes.ok || !token.access_token) throw new Error("تعذر إكمال ربط Meta: " + (token.error?.message || "OAuth error"));
+    const longUrl = new URL("https://graph.facebook.com/" + env.META_GRAPH_VERSION + "/oauth/access_token");
+    longUrl.search = new URLSearchParams({ grant_type: "fb_exchange_token", client_id: env.META_APP_ID, client_secret: env.META_APP_SECRET, fb_exchange_token: token.access_token }).toString();
+    const longRes = await fetch(longUrl), longToken = await longRes.json();
+    const userToken = longRes.ok && longToken.access_token ? longToken.access_token : token.access_token;
     const pagesUrl = new URL("https://graph.facebook.com/" + env.META_GRAPH_VERSION + "/me/accounts");
-    pagesUrl.search = new URLSearchParams({ fields: "id,name,access_token,fan_count,instagram_business_account{id,username,followers_count,media_count}", access_token: token.access_token }).toString();
+    pagesUrl.search = new URLSearchParams({ fields: "id,name,access_token,fan_count,instagram_business_account{id,username,followers_count,media_count}", access_token: userToken }).toString();
     const pagesRes = await fetch(pagesUrl), pages = await pagesRes.json();
     if (!pagesRes.ok) throw new Error("تعذر قراءة صفحات Meta: " + (pages.error?.message || "API error"));
     const page = (pages.data || []).find(p => p.instagram_business_account) || (pages.data || [])[0];
@@ -175,8 +181,8 @@ export default {
       if (request.method !== "GET" && !sameOrigin(request)) return json({ error: "طلب غير مسموح." }, 403);
       if (path === "/health") return json({ ok: true, service: "nasamat-cloudflare" });
       if (path === "/") return asset(request, env, "/index.html");
-      if (path === "/login") return asset(request, env, "/login.html");
-      if (path === "/register") return asset(request, env, "/register.html");
+      if (path === "/login" && request.method === "GET") return asset(request, env, "/login.html");
+      if (path === "/register" && request.method === "GET") return asset(request, env, "/register.html");
       if (path === "/quran") {
         if (!await currentUser(request, env)) return Response.redirect(new URL("/login", request.url), 302);
         return asset(request, env, "/quran.html");
@@ -185,7 +191,6 @@ export default {
         if (!await currentUser(request, env)) return Response.redirect(new URL("/login", request.url), 302);
         return asset(request, env, "/dashboard.html");
       }
-      if (path === "/register" && request.method === "POST") { /* handled below */ }
       if (path === "/register" && request.method === "POST") {
         const form = await request.formData(), username = String(form.get("username") || "").trim(), password = String(form.get("password") || "");
         if (!/^[\p{L}\p{N}_.-]{3,30}$/u.test(username) || password.length < 10 || new TextEncoder().encode(password).length > 128) return Response.redirect(new URL("/register?error=invalid", request.url), 303);
