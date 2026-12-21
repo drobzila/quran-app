@@ -1,188 +1,181 @@
 const express = require("express");
 const path = require("path");
 const session = require("express-session");
-const bcrypt = require("bcrypt");
 const crypto = require("crypto");
+const bcrypt = require("bcrypt");
 const db = require("./db");
 
 const app = express();
-const isProduction = process.env.NODE_ENV === "production";
-const sessionSecret = process.env.SESSION_SECRET;
-
-if (!sessionSecret || sessionSecret.length < 32) {
-  throw new Error("SESSION_SECRET must be set and contain at least 32 characters.");
+const PORT = Number(process.env.PORT) || 3000;
+const production = process.env.NODE_ENV === "production";
+const configuredSessionSecret = process.env.SESSION_SECRET;
+if (configuredSessionSecret && configuredSessionSecret.length < 32) {
+  throw new Error("SESSION_SECRET must contain at least 32 characters.");
 }
-
-if (isProduction) {
-  app.set("trust proxy", 1);
+const sessionSecret = configuredSessionSecret || crypto.randomBytes(48).toString("hex");
+if (production && !configuredSessionSecret) {
+  console.warn("SESSION_SECRET is missing. A temporary random secret was generated; sessions will be invalidated when this process restarts. Set SESSION_SECRET in Render for persistent sessions.");
 }
 
 app.disable("x-powered-by");
 app.use(express.urlencoded({ extended: false, limit: "10kb" }));
-app.use(express.static(path.join(__dirname, "views")));
+app.use(session({
+  name: "quran.sid",
+  secret: sessionSecret,
+  resave: false,
+  saveUninitialized: false,
+  cookie: {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: production,
+    maxAge: 1000 * 60 * 60 * 8
+  }
+}));
 
-app.use(
-  session({
-    secret: sessionSecret,
-    resave: false,
-    saveUninitialized: false,
-    cookie: {
-      httpOnly: true,
-      sameSite: "lax",
-      secure: isProduction,
-      maxAge: 1000 * 60 * 60 * 4
-    }
-  })
-);
+// Reject cross-origin form submissions. The session cookie also uses SameSite=Lax.
+app.use((req, res, next) => {
+  if (req.method === "GET" || req.method === "HEAD") return next();
+  const origin = req.get("origin");
+  if (origin && origin !== `${req.protocol}://${req.get("host")}`) {
+    return res.status(403).send("طلب غير مسموح");
+  }
+  next();
+});
+
+const registrationAttempts = new Map();
+const loginAttempts = new Map();
+const WINDOW_MS = 15 * 60 * 1000;
+const MAX_LOGIN_ATTEMPTS = 5;
+const MAX_REGISTRATION_ATTEMPTS = 20;
+const dummyPasswordHashPromise = bcrypt.hash("dummy-password-for-timing", 12);
 
 function ensureCsrfToken(req) {
-  if (!req.session.csrfToken) {
-    req.session.csrfToken = crypto.randomBytes(32).toString("hex");
-  }
+  if (!req.session.csrfToken) req.session.csrfToken = crypto.randomBytes(32).toString("hex");
   return req.session.csrfToken;
 }
 
 function requireCsrf(req, res, next) {
   const token = req.body.csrfToken;
-  if (!token || token !== req.session.csrfToken) {
-    return res.status(403).send("طلب غير صالح. أعد تحميل الصفحة وحاول مرة أخرى.");
+  if (!token || typeof token !== "string" || token !== req.session.csrfToken) {
+    return res.status(403).send("انتهت صلاحية النموذج أو أن الطلب غير صالح. أعد تحميل الصفحة وحاول مجددًا.");
   }
   next();
 }
 
-const attempts = new Map();
-const WINDOW_MS = 15 * 60 * 1000;
-const MAX_ATTEMPTS = 5;
+function rateLimitRegistration(req, res, next) {
+  const ip = req.ip || req.socket.remoteAddress || "unknown";
+  const now = Date.now();
+  const recent = (registrationAttempts.get(ip) || []).filter((time) => now - time < WINDOW_MS);
+  if (recent.length >= MAX_REGISTRATION_ATTEMPTS) {
+    return res.status(429).send("تم تجاوز عدد محاولات التسجيل. حاول مرة أخرى بعد قليل.");
+  }
+  recent.push(now);
+  registrationAttempts.set(ip, recent);
+  next();
+}
 
 function rateLimitLogin(req, res, next) {
   const ip = req.ip || req.socket.remoteAddress || "unknown";
   const username = String(req.body.username || "").trim().toLowerCase();
-  const key = `${ip}:${username}`;
+  const key = ip + ":" + username;
   const now = Date.now();
-  const record = attempts.get(key);
-
-  if (!record || now - record.firstAttempt > WINDOW_MS) {
-    attempts.set(key, { firstAttempt: now, count: 1 });
-    return next();
-  }
-
-  if (record.count >= MAX_ATTEMPTS) {
-    const retryAfter = Math.ceil((WINDOW_MS - (now - record.firstAttempt)) / 1000);
-    res.set("Retry-After", String(retryAfter));
+  const recent = (loginAttempts.get(key) || []).filter((time) => now - time < WINDOW_MS);
+  if (recent.length >= MAX_LOGIN_ATTEMPTS) {
+    res.set("Retry-After", String(Math.ceil((WINDOW_MS - (now - recent[0])) / 1000)));
     return res.status(429).send("محاولات تسجيل دخول كثيرة. حاول مرة أخرى بعد قليل.");
   }
-
-  record.count += 1;
+  recent.push(now);
+  loginAttempts.set(key, recent);
   next();
 }
 
 function clearLoginAttempts(req) {
   const ip = req.ip || req.socket.remoteAddress || "unknown";
   const username = String(req.body.username || "").trim().toLowerCase();
-  attempts.delete(`${ip}:${username}`);
+  loginAttempts.delete(ip + ":" + username);
 }
 
 function requireLogin(req, res, next) {
-  if (req.session.loggedIn) return next();
+  if (req.session.userId) return next();
   res.redirect("/");
 }
 
-app.get("/", (req, res) => {
-  res.sendFile(path.join(__dirname, "views/login.html"));
-});
+function sendPage(name) {
+  return (req, res) => res.sendFile(path.join(__dirname, "views", name));
+}
 
+app.get("/", sendPage("login.html"));
+app.get("/register", sendPage("register.html"));
 app.get("/login-token", (req, res) => {
+  res.set("Cache-Control", "no-store");
   res.json({ csrfToken: ensureCsrfToken(req) });
 });
-
-app.get("/register", (req, res) => {
-  res.sendFile(path.join(__dirname, "views/register.html"));
+app.get("/assets/channel.jpg", (req, res) => {
+  res.sendFile(path.join(__dirname, "views", "channel.jpg"));
 });
 
-app.post("/register", requireCsrf, async (req, res) => {
-  const username = String(req.body.username || "").trim();
-  const password = String(req.body.password || "");
-
-  if (!/^[A-Za-z0-9_\u0600-\u06FF]{3,30}$/.test(username)) {
-    return res.redirect("/register?error=invalid_username");
-  }
-
-  if (password.length < 8 || password.length > 128) {
-    return res.redirect("/register?error=weak_password");
-  }
-
+app.post("/register", rateLimitRegistration, requireCsrf, async (req, res, next) => {
   try {
-    const hashedPassword = await bcrypt.hash(password, 12);
-    db.run(
-      "INSERT INTO users (username, password) VALUES (?, ?)",
-      [username, hashedPassword],
-      function (err) {
-        if (err) {
-          if (err.code === "SQLITE_CONSTRAINT") {
-            return res.redirect("/register?error=exists");
-          }
-          console.error("Registration error:", err);
-          return res.status(500).send("حدث خطأ في الخادم.");
-        }
-        res.redirect("/?registered=1");
+    const username = String(req.body.username || "").trim();
+    const password = String(req.body.password || "");
+    if (!/^[\p{L}\p{N}_.-]{3,30}$/u.test(username) || password.length < 8 || Buffer.byteLength(password, "utf8") > 72) {
+      return res.redirect("/register?error=invalid");
+    }
+    const hash = await bcrypt.hash(password, 12);
+    db.run("INSERT INTO users (username, password) VALUES (?, ?)", [username, hash], function (err) {
+      if (err) {
+        if (err.code === "SQLITE_CONSTRAINT") return res.redirect("/register?error=exists");
+        return next(err);
       }
-    );
+      res.redirect("/?registered=1");
+    });
   } catch (err) {
-    console.error("Password hashing error:", err);
-    res.status(500).send("حدث خطأ في الخادم.");
+    next(err);
   }
 });
 
-app.post("/login", requireCsrf, rateLimitLogin, (req, res) => {
+app.post("/login", requireCsrf, rateLimitLogin, (req, res, next) => {
   const username = String(req.body.username || "").trim();
   const password = String(req.body.password || "");
+  db.get("SELECT id, username, password FROM users WHERE username = ?", [username], async (err, user) => {
+    try {
+      if (err) return next(err);
+      const passwordHash = user ? user.password : await dummyPasswordHashPromise;
+      const passwordMatches = await bcrypt.compare(password, passwordHash);
+      if (!user || !passwordMatches) return res.redirect("/?error=1");
 
-  if (!username || !password) {
-    return res.redirect("/?error=1");
-  }
-
-  db.get("SELECT * FROM users WHERE username = ?", [username], async (err, row) => {
-    if (err) {
-      console.error("Login database error:", err);
-      return res.status(500).send("حدث خطأ في الخادم.");
+      clearLoginAttempts(req);
+      req.session.regenerate((sessionErr) => {
+        if (sessionErr) return next(sessionErr);
+        req.session.userId = user.id;
+        req.session.username = user.username;
+        req.session.csrfToken = crypto.randomBytes(32).toString("hex");
+        res.redirect("/quran");
+      });
+    } catch (compareErr) {
+      next(compareErr);
     }
-
-    const passwordHash = row ? row.password : await bcrypt.hash("dummy-password-for-timing", 12);
-    const match = await bcrypt.compare(password, passwordHash);
-
-    if (!row || !match) {
-      return res.redirect("/?error=1");
-    }
-
-    clearLoginAttempts(req);
-
-    req.session.regenerate((sessionError) => {
-      if (sessionError) {
-        console.error("Session regeneration error:", sessionError);
-        return res.status(500).send("حدث خطأ في الخادم.");
-      }
-
-      req.session.loggedIn = true;
-      req.session.username = row.username;
-      req.session.csrfToken = crypto.randomBytes(32).toString("hex");
-      res.redirect("/quran");
-    });
   });
 });
 
-app.get("/quran", requireLogin, (req, res) => {
-  res.sendFile(path.join(__dirname, "views/quran.html"));
-});
-
-app.post("/logout", requireLogin, requireCsrf, (req, res) => {
+app.get("/quran", requireLogin, sendPage("quran.html"));
+app.post("/logout", requireLogin, requireCsrf, (req, res, next) => {
   req.session.destroy((err) => {
-    if (err) console.error("Logout error:", err);
-    res.clearCookie("connect.sid");
+    if (err) return next(err);
+    res.clearCookie("quran.sid", { httpOnly: true, sameSite: "lax", secure: production });
     res.redirect("/");
   });
 });
 
-const port = Number(process.env.PORT) || 3000;
-app.listen(port, () => {
-  console.log(`Server running on port ${port}`);
+app.use((err, req, res, next) => {
+  console.error(err);
+  if (res.headersSent) return next(err);
+  res.status(500).send("حدث خطأ غير متوقع. حاول مرة أخرى.");
+});
+
+db.ready.then(() => {
+  app.listen(PORT, () => console.log(`Server running on http://localhost:${PORT}`));
+}).catch((err) => {
+  console.error("Could not initialize the database:", err);
+  process.exitCode = 1;
 });
