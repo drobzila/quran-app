@@ -42,6 +42,13 @@ async function getRenderJob(userId, id, env) {
   `).bind(id, userId).first();
 }
 
+async function releaseRenderReservation(userId, createdAt, env) {
+  const usageDate = new Date(Number(createdAt)).toISOString().slice(0, 10);
+  await env.DB.prepare(
+    "UPDATE usage_daily SET renders_reserved=MAX(0,renders_reserved-1), updated_at=? WHERE user_id=? AND usage_date=?"
+  ).bind(Date.now(), userId, usageDate).run();
+}
+
 function publicJob(row) {
   if (!row) return null;
   let request = {};
@@ -106,6 +113,7 @@ async function syncRenderJob(userId, row, env) {
     await env.DB.prepare(
       "UPDATE render_jobs SET status='failed', error_code='renderer_job_missing', error_message='تعذر استعادة مهمة الرندر بعد عدة محاولات؛ يمكنك المحاولة مجدداً لاحقاً.', completed_at=?, updated_at=? WHERE id=? AND user_id=?"
     ).bind(Date.now(), Date.now(), row.id, userId).run();
+    await releaseRenderReservation(userId, row.created_at, env);
     return getRenderJob(userId, row.id, env);
   }
   if (!response.ok) return row;
@@ -122,6 +130,7 @@ async function syncRenderJob(userId, row, env) {
     await env.DB.prepare(
       "UPDATE render_jobs SET status='failed', error_code='render_failed', error_message=?, completed_at=?, updated_at=? WHERE id=? AND user_id=?"
     ).bind(String(rendererJob.error || "تعذر إنشاء الفيديو.").slice(0, 500), Date.now(), Date.now(), row.id, userId).run();
+    await releaseRenderReservation(userId, row.created_at, env);
     return getRenderJob(userId, row.id, env);
   }
   if (rendererJob.status !== "completed") return row;
@@ -254,6 +263,7 @@ async function createRenderJob(request, userId, env) {
     await env.DB.prepare(
       "UPDATE render_jobs SET status='failed', error_code='renderer_unavailable', error_message=?, completed_at=?, updated_at=? WHERE id=? AND user_id=?"
     ).bind(String(error?.message || "تعذر الاتصال بمحرك الرندر.").slice(0, 500), Date.now(), Date.now(), id, userId).run();
+    await releaseRenderReservation(userId, now, env);
   }
   const job = await getRenderJob(userId, id, env);
   return json({ job: publicJob(job) }, job.status === "failed" ? 502 : 202);
