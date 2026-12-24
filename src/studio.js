@@ -36,7 +36,7 @@ function safeFilename(value) {
 async function getRenderJob(userId, id, env) {
   return env.DB.prepare(`
     SELECT id, user_id, request_json, status, progress, output_asset_id,
-           renderer_job_id, error_code, error_message, created_at, started_at,
+           renderer_job_id, renderer_attempts, error_code, error_message, created_at, started_at,
            completed_at, updated_at
     FROM render_jobs WHERE id=? AND user_id=?
   `).bind(id, userId).first();
@@ -82,9 +82,28 @@ async function syncRenderJob(userId, row, env) {
     return row;
   }
   if (response.status === 404) {
+    const attempts = Number(row.renderer_attempts || 0);
+    if (attempts < 2) {
+      let options = {};
+      try { options = JSON.parse(row.request_json || "{}"); } catch {}
+      try {
+        const restart = await rendererRequest(env, "/render", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...options, job_id: row.renderer_job_id })
+        });
+        const restarted = await restart.json().catch(() => ({}));
+        if (restart.ok && restarted.job_id === row.renderer_job_id) {
+          await env.DB.prepare(
+            "UPDATE render_jobs SET status='rendering', progress=5, renderer_attempts=renderer_attempts+1, error_code=NULL, error_message=NULL, updated_at=? WHERE id=? AND user_id=?"
+          ).bind(Date.now(), row.id, userId).run();
+          return getRenderJob(userId, row.id, env);
+        }
+      } catch {}
+    }
     await env.DB.prepare(
-      "UPDATE render_jobs SET status='failed', error_code='renderer_job_missing', error_message='فُقدت مهمة الرندر في الخدمة؛ يرجى إنشاء مهمة جديدة.', updated_at=? WHERE id=? AND user_id=?"
-    ).bind(Date.now(), row.id, userId).run();
+      "UPDATE render_jobs SET status='failed', error_code='renderer_job_missing', error_message='تعذر استعادة مهمة الرندر بعد إعادة تشغيل الخدمة؛ يمكنك إعادة إنشاء الفيديو.', completed_at=?, updated_at=? WHERE id=? AND user_id=?"
+    ).bind(Date.now(), Date.now(), row.id, userId).run();
     return getRenderJob(userId, row.id, env);
   }
   if (!response.ok) return row;
@@ -220,7 +239,7 @@ async function createRenderJob(request, userId, env) {
     const response = await rendererRequest(env, "/render", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(options)
+      body: JSON.stringify({ ...options, job_id: id })
     });
     const payload = await response.json().catch(() => ({}));
     if (!response.ok || !payload.job_id) {
@@ -352,7 +371,7 @@ export async function handleStudioApi(request, env, user) {
   if (path === "/api/studio/render-jobs" && request.method === "GET") {
     const rows = await env.DB.prepare(`
       SELECT id, user_id, request_json, status, progress, output_asset_id,
-             renderer_job_id, error_code, error_message, created_at, started_at,
+             renderer_job_id, renderer_attempts, error_code, error_message, created_at, started_at,
              completed_at, updated_at
       FROM render_jobs WHERE user_id=? ORDER BY created_at DESC LIMIT 30
     `).bind(userId).all();
