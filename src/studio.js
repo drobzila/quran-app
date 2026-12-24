@@ -6,6 +6,235 @@ const json = (data, status = 200) => new Response(JSON.stringify(data), {
 const STYLES = new Set(["green", "midnight", "royal", "ocean", "sand", "slate", "burgundy", "ivory", "obsidian", "plum"]);
 const ASPECT_RATIOS = new Set(["9:16", "1:1", "16:9"]);
 
+const RECITERS = new Set([
+  "ar.husary", "ar.abdulbasitmurattal", "ar.minshawi",
+  "ar.mahermuaiqly", "ar.alafasy", "ar.muhammadayyoub"
+]);
+const MOTIFS = new Set([
+  "rosette", "eight_point_star", "nested_medallion",
+  "diamond_lattice", "flower", "archwork"
+]);
+
+function rendererBase(env) {
+  const base = String(env.RENDERER_BASE_URL || "").trim().replace(/\/+$/, "");
+  if (!base || !env.RENDERER_API_KEY) throw new Error("خدمة الرندر غير مهيأة بعد.");
+  return base;
+}
+
+async function rendererRequest(env, path, init = {}) {
+  const base = rendererBase(env);
+  const headers = new Headers(init.headers || {});
+  headers.set("X-Renderer-Key", env.RENDERER_API_KEY);
+  return fetch(base + path, { ...init, headers });
+}
+
+function safeFilename(value) {
+  const normalized = String(value || "Quran-video").replace(/[\\/:*?"<>|\r\n]+/g, "-").trim();
+  return (normalized || "Quran-video").slice(0, 90);
+}
+
+async function getRenderJob(userId, id, env) {
+  return env.DB.prepare(`
+    SELECT id, user_id, request_json, status, progress, output_asset_id,
+           renderer_job_id, error_code, error_message, created_at, started_at,
+           completed_at, updated_at
+    FROM render_jobs WHERE id=? AND user_id=?
+  `).bind(id, userId).first();
+}
+
+function publicJob(row) {
+  if (!row) return null;
+  let request = {};
+  try { request = JSON.parse(row.request_json || "{}"); } catch {}
+  return {
+    id: row.id,
+    status: row.status,
+    progress: row.progress,
+    options: request,
+    output_asset_id: row.output_asset_id,
+    error_code: row.error_code,
+    error_message: row.error_message,
+    created_at: row.created_at,
+    started_at: row.started_at,
+    completed_at: row.completed_at
+  };
+}
+
+async function syncRenderJob(userId, row, env) {
+  if (!row || ["ready", "failed", "cancelled"].includes(row.status)) return row;
+
+  const existingAsset = await env.DB.prepare(
+    "SELECT id FROM media_assets WHERE render_job_id=? AND user_id=? AND status='ready'"
+  ).bind(row.id, userId).first();
+  if (existingAsset) {
+    await env.DB.prepare(
+      "UPDATE render_jobs SET status='ready', progress=100, output_asset_id=?, completed_at=COALESCE(completed_at,?), updated_at=? WHERE id=? AND user_id=?"
+    ).bind(existingAsset.id, Date.now(), Date.now(), row.id, userId).run();
+    return getRenderJob(userId, row.id, env);
+  }
+  if (!row.renderer_job_id || row.status === "uploading") return row;
+
+  let response;
+  try {
+    response = await rendererRequest(env, "/render/" + encodeURIComponent(row.renderer_job_id));
+  } catch {
+    return row;
+  }
+  if (response.status === 404) {
+    await env.DB.prepare(
+      "UPDATE render_jobs SET status='failed', error_code='renderer_job_missing', error_message='فُقدت مهمة الرندر في الخدمة؛ يرجى إنشاء مهمة جديدة.', updated_at=? WHERE id=? AND user_id=?"
+    ).bind(Date.now(), row.id, userId).run();
+    return getRenderJob(userId, row.id, env);
+  }
+  if (!response.ok) return row;
+
+  const rendererJob = await response.json();
+  if (rendererJob.status === "queued" || rendererJob.status === "rendering") {
+    const progress = Math.max(Number(row.progress || 5), rendererJob.status === "rendering" ? 25 : 5);
+    await env.DB.prepare(
+      "UPDATE render_jobs SET status='rendering', progress=?, updated_at=? WHERE id=? AND user_id=?"
+    ).bind(progress, Date.now(), row.id, userId).run();
+    return getRenderJob(userId, row.id, env);
+  }
+  if (rendererJob.status === "failed") {
+    await env.DB.prepare(
+      "UPDATE render_jobs SET status='failed', error_code='render_failed', error_message=?, completed_at=?, updated_at=? WHERE id=? AND user_id=?"
+    ).bind(String(rendererJob.error || "تعذر إنشاء الفيديو.").slice(0, 500), Date.now(), Date.now(), row.id, userId).run();
+    return getRenderJob(userId, row.id, env);
+  }
+  if (rendererJob.status !== "completed") return row;
+
+  const claim = await env.DB.prepare(
+    "UPDATE render_jobs SET status='uploading', progress=90, updated_at=? WHERE id=? AND user_id=? AND status IN ('queued','rendering')"
+  ).bind(Date.now(), row.id, userId).run();
+  if (!claim.meta?.changes) return getRenderJob(userId, row.id, env);
+
+  const assetId = "asset_" + row.id;
+  const objectKey = "users/" + userId + "/videos/" + assetId + ".mp4";
+  try {
+    if (!env.MEDIA_BUCKET || typeof env.MEDIA_BUCKET.put !== "function") {
+      throw new Error("مخزن الوسائط MEDIA_BUCKET غير مربوط.");
+    }
+    const download = await rendererRequest(
+      env,
+      "/render/" + encodeURIComponent(row.renderer_job_id) + "/download"
+    );
+    if (!download.ok || !download.body) throw new Error("تعذر تنزيل ملف الفيديو من محرك الرندر.");
+    const size = Number(rendererJob.size || download.headers.get("content-length") || 0);
+    if (!size || size > 200 * 1024 * 1024) throw new Error("حجم الفيديو الناتج غير صالح أو يتجاوز الحد المسموح.");
+
+    const metadata = rendererJob.metadata || {};
+    const title = safeFilename(rendererJob.title || metadata.title || "Quran-video");
+    await env.MEDIA_BUCKET.put(objectKey, download.body, {
+      httpMetadata: { contentType: "video/mp4" },
+      customMetadata: { userId: String(userId), renderJobId: row.id }
+    });
+    await env.DB.prepare(`
+      INSERT OR IGNORE INTO media_assets
+        (id,user_id,render_job_id,kind,object_key,filename,content_type,size_bytes,
+         duration_ms,width,height,checksum,status,created_at)
+      VALUES (?,?,?,'video',?,?, 'video/mp4',?,?,?,?,NULL,'ready',?)
+    `).bind(
+      assetId, userId, row.id, objectKey, title + ".mp4", size,
+      Math.round(Number(metadata.duration || 0) * 1000) || null,
+      Number(metadata.width || 1080), Number(metadata.height || 1920), Date.now()
+    ).run();
+
+    await env.DB.prepare(
+      "UPDATE render_jobs SET status='ready', progress=100, output_asset_id=?, error_code=NULL, error_message=NULL, completed_at=?, updated_at=? WHERE id=? AND user_id=?"
+    ).bind(assetId, Date.now(), Date.now(), row.id, userId).run();
+    const usageDate = new Date().toISOString().slice(0, 10);
+    await env.DB.prepare(
+      "UPDATE usage_daily SET renders_completed=renders_completed+1, bytes_stored=bytes_stored+?, updated_at=? WHERE user_id=? AND usage_date=?"
+    ).bind(size, Date.now(), userId, usageDate).run();
+  } catch (error) {
+    await env.DB.prepare(
+      "UPDATE render_jobs SET status='rendering', error_code='media_store_pending', error_message=?, progress=85, updated_at=? WHERE id=? AND user_id=?"
+    ).bind(String(error?.message || "تعذر حفظ الفيديو في المكتبة.").slice(0, 500), Date.now(), row.id, userId).run();
+  }
+  return getRenderJob(userId, row.id, env);
+}
+
+async function createRenderJob(request, userId, env) {
+  let body;
+  try { body = await request.json(); } catch { return json({ error: "بيانات JSON غير صالحة." }, 400); }
+  const surah = Number(body.surah);
+  const ayahStart = Number(body.ayah_start);
+  const ayahEnd = Number(body.ayah_end);
+  const reciter = String(body.reciter || "ar.husary");
+  const style = String(body.style || "midnight");
+  const motif = String(body.motif || "archwork");
+  if (![surah, ayahStart, ayahEnd].every(Number.isInteger) ||
+      surah < 1 || surah > 114 || ayahStart < 1 || ayahEnd < ayahStart ||
+      ayahEnd - ayahStart > 4) {
+    return json({ error: "اختر سورة ونطاقاً صحيحاً من آية واحدة إلى خمس آيات." }, 400);
+  }
+  if (!RECITERS.has(reciter) || !STYLES.has(style) || !MOTIFS.has(motif)) {
+    return json({ error: "القارئ أو النمط أو الزخرفة غير مدعوم." }, 400);
+  }
+  if (body.aspect_ratio && body.aspect_ratio !== "9:16") {
+    return json({ error: "المقاس المتاح حالياً هو العمودي 9:16." }, 400);
+  }
+  try { rendererBase(env); } catch (error) { return json({ error: error.message }, 503); }
+  if (!env.MEDIA_BUCKET || typeof env.MEDIA_BUCKET.put !== "function") {
+    return json({ error: "مخزن مكتبة الفيديو غير مربوط بعد؛ يلزم إعداد MEDIA_BUCKET." }, 503);
+  }
+
+  const idempotencyKey = String(
+    request.headers.get("Idempotency-Key") || body.idempotency_key || crypto.randomUUID()
+  ).slice(0, 128);
+  const previous = await env.DB.prepare(
+    "SELECT id FROM render_jobs WHERE user_id=? AND idempotency_key=?"
+  ).bind(userId, idempotencyKey).first();
+  if (previous) {
+    const existing = await getRenderJob(userId, previous.id, env);
+    return json({ job: publicJob(existing), reused: true }, 200);
+  }
+
+  const plan = await activePlan(userId, env);
+  if (!plan) return json({ error: "تعذر التحقق من حدود الاستخدام المجاني." }, 503);
+  const usageDate = new Date().toISOString().slice(0, 10);
+  const now = Date.now();
+  await env.DB.prepare(
+    "INSERT OR IGNORE INTO usage_daily(user_id,usage_date,renders_reserved,renders_completed,publishes_completed,bytes_stored,updated_at) VALUES(?,?,0,0,0,0,?)"
+  ).bind(userId, usageDate, now).run();
+  const reservation = await env.DB.prepare(
+    "UPDATE usage_daily SET renders_reserved=renders_reserved+1, updated_at=? WHERE user_id=? AND usage_date=? AND renders_reserved < ?"
+  ).bind(now, userId, usageDate, Number(plan.daily_render_limit || 0)).run();
+  if (!reservation.meta?.changes) {
+    return json({ error: "بلغت حد إنشاء الفيديوهات اليومي في الخطة المجانية.", limit: plan.daily_render_limit }, 429);
+  }
+
+  const id = crypto.randomUUID();
+  const options = { surah, ayah_start: ayahStart, ayah_end: ayahEnd, reciter, style, motif, aspect_ratio: "9:16" };
+  await env.DB.prepare(`
+    INSERT INTO render_jobs
+      (id,user_id,content_type,request_json,status,progress,idempotency_key,created_at,updated_at)
+    VALUES (?,?,'quran',?,'queued',0,?,?,?)
+  `).bind(id, userId, JSON.stringify(options), idempotencyKey, now, now).run();
+
+  try {
+    const response = await rendererRequest(env, "/render", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(options)
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok || !payload.job_id) {
+      throw new Error(payload.error || "تعذر إرسال المهمة إلى محرك الرندر.");
+    }
+    await env.DB.prepare(
+      "UPDATE render_jobs SET renderer_job_id=?, status='rendering', progress=5, started_at=?, updated_at=? WHERE id=? AND user_id=?"
+    ).bind(payload.job_id, Date.now(), Date.now(), id, userId).run();
+  } catch (error) {
+    await env.DB.prepare(
+      "UPDATE render_jobs SET status='failed', error_code='renderer_unavailable', error_message=?, completed_at=?, updated_at=? WHERE id=? AND user_id=?"
+    ).bind(String(error?.message || "تعذر الاتصال بمحرك الرندر.").slice(0, 500), Date.now(), Date.now(), id, userId).run();
+  }
+  const job = await getRenderJob(userId, id, env);
+  return json({ job: publicJob(job) }, job.status === "failed" ? 502 : 202);
+}
+
 async function ensureSettings(userId, env) {
   const now = Date.now();
   await env.DB.prepare(`
@@ -98,6 +327,74 @@ export async function handleStudioApi(request, env, user) {
         storage_bytes: Number(storage?.bytes_stored || 0)
       },
       remaining_renders: plan.daily_render_limit == null ? null : Math.max(0, plan.daily_render_limit - today.renders_reserved)
+    });
+  }
+
+
+  if (path === "/api/studio/catalog" && request.method === "GET") {
+    try {
+      const response = await rendererRequest(env, "/catalog");
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) return json({ error: "تعذر تحميل قائمة خيارات إنشاء الفيديو." }, 502);
+      return json(payload);
+    } catch (error) {
+      return json({ error: error.message || "محرك الرندر غير متاح." }, 503);
+    }
+  }
+
+  if (path === "/api/studio/render-jobs" && request.method === "POST") {
+    return createRenderJob(request, userId, env);
+  }
+
+  if (path === "/api/studio/render-jobs" && request.method === "GET") {
+    const rows = await env.DB.prepare(`
+      SELECT id, user_id, request_json, status, progress, output_asset_id,
+             renderer_job_id, error_code, error_message, created_at, started_at,
+             completed_at, updated_at
+      FROM render_jobs WHERE user_id=? ORDER BY created_at DESC LIMIT 30
+    `).bind(userId).all();
+    return json({ jobs: (rows.results || []).map(publicJob) });
+  }
+
+  const jobMatch = path.match(/^\\/api\\/studio\\/render-jobs\\/([a-f0-9-]+)$/i);
+  if (jobMatch && request.method === "GET") {
+    let job = await getRenderJob(userId, jobMatch[1], env);
+    if (!job) return json({ error: "المهمة غير موجودة." }, 404);
+    job = await syncRenderJob(userId, job, env);
+    const asset = job.output_asset_id
+      ? await env.DB.prepare("SELECT id,filename,content_type,size_bytes,duration_ms,width,height,created_at FROM media_assets WHERE id=? AND user_id=? AND status='ready'").bind(job.output_asset_id, userId).first()
+      : null;
+    return json({ job: publicJob(job), asset });
+  }
+
+  if (path === "/api/studio/media" && request.method === "GET") {
+    const rows = await env.DB.prepare(`
+      SELECT id,kind,filename,content_type,size_bytes,duration_ms,width,height,created_at
+      FROM media_assets WHERE user_id=? AND status='ready'
+      ORDER BY created_at DESC LIMIT 100
+    `).bind(userId).all();
+    return json({ media: rows.results || [] });
+  }
+
+  const downloadMatch = path.match(/^\\/api\\/studio\\/media\\/([A-Za-z0-9_-]+)\\/download$/);
+  if (downloadMatch && request.method === "GET") {
+    if (!env.MEDIA_BUCKET || typeof env.MEDIA_BUCKET.get !== "function") {
+      return json({ error: "مخزن الوسائط غير متاح." }, 503);
+    }
+    const asset = await env.DB.prepare(
+      "SELECT object_key,filename,content_type,size_bytes FROM media_assets WHERE id=? AND user_id=? AND status='ready'"
+    ).bind(downloadMatch[1], userId).first();
+    if (!asset) return json({ error: "الملف غير موجود." }, 404);
+    const object = await env.MEDIA_BUCKET.get(asset.object_key);
+    if (!object) return json({ error: "ملف الفيديو غير موجود في التخزين." }, 404);
+    return new Response(object.body, {
+      headers: {
+        "Content-Type": asset.content_type || "video/mp4",
+        "Content-Length": String(asset.size_bytes || object.size),
+        "Content-Disposition": 'inline; filename="' + safeFilename(asset.filename) + '"',
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff"
+      }
     });
   }
 
