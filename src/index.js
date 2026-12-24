@@ -132,7 +132,8 @@ async function oauthCallback(request, env, provider) {
     if (!page) throw new Error("لم يتم العثور على صفحة Facebook متاحة لهذا الحساب. تحقق من صلاحيات التطبيق وربط Instagram بصفحة.");
     await saveConnection(row.user_id, provider, { page_id: page.id, page_name: page.name, page_token: page.access_token, page_followers: page.fan_count ?? null, instagram: page.instagram_business_account || null }, env);
   }
-  return Response.redirect(new URL("/dashboard?connected=" + provider, request.url).toString(), 302);
+  const destination = provider === "youtube" ? "/dashboard/youtube?connected=1" : "/dashboard?connected=" + provider;
+  return Response.redirect(new URL(destination, request.url).toString(), 302);
 }
 async function googleToken(connection, env) {
   if (connection.expires_at > Date.now() + 120000) return connection;
@@ -181,6 +182,7 @@ async function publishYouTubeAsset(request, user, env) {
   }
 
   let connection;
+  let jobId = null;
   try {
     requireEnv(env, ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "TOKEN_ENCRYPTION_KEY"]);
     connection = await getConnection(user.user_id, "youtube", env);
@@ -208,7 +210,7 @@ async function publishYouTubeAsset(request, user, env) {
       "SELECT id FROM social_accounts WHERE user_id=? AND provider='youtube' AND provider_account_id=?"
     ).bind(user.user_id, channel.id).first();
 
-    const jobId = crypto.randomUUID();
+    jobId = crypto.randomUUID();
     await env.DB.prepare(
       "INSERT INTO publish_jobs (id,user_id,asset_id,social_account_id,provider,scheduled_at,caption,title,privacy_level,status,idempotency_key,created_at,updated_at) VALUES (?,?,?,?, 'youtube', ?, ?, ?, ?, 'publishing', ?, ?, ?)"
     ).bind(jobId, user.user_id, asset.id, socialAccount?.id || null, now, description, title, privacy, idempotencyKey, now, now).run();
@@ -262,6 +264,11 @@ async function publishYouTubeAsset(request, user, env) {
 
     return json({ success: true, status: "published", publish_job_id: jobId, video_id: uploaded.id, url: videoUrl, channel_name: channel.snippet?.title || "YouTube" });
   } catch (error) {
+    if (jobId) {
+      await env.DB.prepare(
+        "UPDATE publish_jobs SET status='failed',error_code='youtube_publish_failed',error_message=?,updated_at=? WHERE id=? AND user_id=?"
+      ).bind(String(error?.message || "فشل النشر").slice(0, 300), Date.now(), jobId, user.user_id).run().catch(() => {});
+    }
     console.error("YouTube publish failed:", { user_id: user.user_id, message: error?.message || "unknown" });
     return json({ error: "تعذر نشر الفيديو على YouTube: " + String(error?.message || "خطأ غير معروف").slice(0, 240) }, 502);
   }
