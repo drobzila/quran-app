@@ -111,7 +111,7 @@ async function syncRenderJob(userId, row, env) {
   if (!claim.meta?.changes) return getRenderJob(userId, row.id, env);
 
   const assetId = "asset_" + row.id;
-  const objectKey = "users/" + userId + "/videos/" + assetId + ".mp4";
+  const objectKey = "studio/users/" + userId + "/videos/" + assetId + ".mp4";
   try {
     if (!env.MEDIA_BUCKET || typeof env.MEDIA_BUCKET.put !== "function") {
       throw new Error("مخزن الوسائط MEDIA_BUCKET غير مربوط.");
