@@ -90,7 +90,7 @@ async function startOAuth(request, env, user, provider) {
   if (provider === "youtube") {
     requireEnv(env, ["GOOGLE_CLIENT_ID", "GOOGLE_REDIRECT_URI"]);
     const target = new URL("https://accounts.google.com/o/oauth2/v2/auth");
-    target.search = new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, redirect_uri: env.GOOGLE_REDIRECT_URI, response_type: "code", scope: "https://www.googleapis.com/auth/youtube.readonly", access_type: "offline", prompt: "consent", state }).toString();
+    target.search = new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, redirect_uri: env.GOOGLE_REDIRECT_URI, response_type: "code", scope: "https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/youtube.upload", access_type: "offline", prompt: "consent", state }).toString();
     return Response.redirect(target.toString(), 302);
   }
   requireEnv(env, ["META_APP_ID", "META_REDIRECT_URI", "META_GRAPH_VERSION"]);
@@ -143,6 +143,130 @@ async function googleToken(connection, env) {
   const next = { ...connection, access_token: data.access_token, expires_at: Date.now() + (data.expires_in || 3600) * 1000 };
   return next;
 }
+
+async function publishYouTubeAsset(request, user, env) {
+  let body;
+  try { body = await request.json(); } catch { return json({ error: "بيانات النشر غير صالحة." }, 400); }
+
+  const assetId = String(body.asset_id || "");
+  const title = String(body.title || "").trim();
+  const description = String(body.description || "").trim();
+  const privacy = String(body.privacy_status || "private");
+  const idempotencyKey = String(body.idempotency_key || "");
+
+  if (body.consent !== true) return json({ error: "يجب تأكيد موافقتك على نشر هذا الفيديو." }, 400);
+  if (!/^[A-Za-z0-9_-]{1,120}$/.test(assetId)) return json({ error: "ملف الفيديو المحدد غير صالح." }, 400);
+  if (!title || title.length > 100) return json({ error: "عنوان الفيديو مطلوب، وبحد أقصى 100 حرف." }, 400);
+  if (description.length > 5000) return json({ error: "الوصف يتجاوز الحد المسموح به وهو 5000 حرف." }, 400);
+  if (!["private", "unlisted", "public"].includes(privacy)) return json({ error: "مستوى الخصوصية غير صالح." }, 400);
+  if (!/^[a-f0-9-]{36}$/i.test(idempotencyKey)) return json({ error: "معرّف عملية النشر غير صالح." }, 400);
+
+  const previous = await env.DB.prepare(
+    "SELECT id,status,external_post_id,external_url FROM publish_jobs WHERE user_id=? AND provider='youtube' AND idempotency_key=?"
+  ).bind(user.user_id, idempotencyKey).first();
+  if (previous?.status === "published") {
+    return json({ success: true, duplicate: true, publish_job_id: previous.id, video_id: previous.external_post_id, url: previous.external_url, status: "published" });
+  }
+  if (previous) return json({ error: "هذه العملية قيد المعالجة أو انتهت بالفشل. لا تعِد إرسالها؛ ابدأ طلباً جديداً بعد التحقق من قناتك." }, 409);
+
+  const asset = await env.DB.prepare(
+    "SELECT id,object_key,filename,content_type,size_bytes FROM media_assets WHERE id=? AND user_id=? AND status='ready' AND kind='video'"
+  ).bind(assetId, user.user_id).first();
+  if (!asset) return json({ error: "الفيديو غير موجود في مكتبتك أو لا تملك صلاحية الوصول إليه." }, 404);
+  if (!asset.content_type?.toLowerCase().startsWith("video/") || !Number.isSafeInteger(Number(asset.size_bytes)) || Number(asset.size_bytes) < 1 || Number(asset.size_bytes) > 200 * 1024 * 1024) {
+    return json({ error: "نوع الفيديو أو حجمه غير مدعوم. الحد الأقصى 200 ميغابايت." }, 413);
+  }
+  if (!env.MEDIA_BUCKET || typeof env.MEDIA_BUCKET.get !== "function") {
+    return json({ error: "مخزن الفيديوهات غير متاح حالياً." }, 503);
+  }
+
+  let connection;
+  try {
+    requireEnv(env, ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "TOKEN_ENCRYPTION_KEY"]);
+    connection = await getConnection(user.user_id, "youtube", env);
+    if (!connection) return json({ error: "اربط قناة YouTube أولاً من صفحة الحسابات." }, 401);
+    const fresh = await googleToken(connection, env);
+    if (fresh !== connection) {
+      await saveConnection(user.user_id, "youtube", fresh, env);
+      connection = fresh;
+    }
+
+    const channelResponse = await fetch("https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true", {
+      headers: { authorization: "Bearer " + connection.access_token }
+    });
+    const channelPayload = await channelResponse.json();
+    if (!channelResponse.ok) throw new Error(channelPayload.error?.message || "تعذر التحقق من قناة YouTube.");
+    const channel = channelPayload.items?.[0];
+    if (!channel?.id) throw new Error("لم يتم العثور على قناة YouTube في الحساب المرتبط.");
+
+    const now = Date.now();
+    await env.DB.prepare(
+      "INSERT INTO social_accounts (id,user_id,provider,provider_account_id,display_name,capabilities_json,status,last_verified_at,created_at,updated_at) VALUES (?,?, 'youtube', ?, ?, ?, 'connected', ?, ?, ?) ON CONFLICT(user_id,provider,provider_account_id) DO UPDATE SET display_name=excluded.display_name,capabilities_json=excluded.capabilities_json,status='connected',last_verified_at=excluded.last_verified_at,updated_at=excluded.updated_at"
+    ).bind(crypto.randomUUID(), user.user_id, channel.id, channel.snippet?.title || "YouTube", JSON.stringify({ upload: true }), now, now, now).run();
+
+    const socialAccount = await env.DB.prepare(
+      "SELECT id FROM social_accounts WHERE user_id=? AND provider='youtube' AND provider_account_id=?"
+    ).bind(user.user_id, channel.id).first();
+
+    const jobId = crypto.randomUUID();
+    await env.DB.prepare(
+      "INSERT INTO publish_jobs (id,user_id,asset_id,social_account_id,provider,scheduled_at,caption,title,privacy_level,status,idempotency_key,created_at,updated_at) VALUES (?,?,?,?, 'youtube', ?, ?, ?, ?, 'publishing', ?, ?, ?)"
+    ).bind(jobId, user.user_id, asset.id, socialAccount?.id || null, now, description, title, privacy, idempotencyKey, now, now).run();
+
+    const object = await env.MEDIA_BUCKET.get(asset.object_key);
+    if (!object) throw new Error("ملف الفيديو غير موجود في مخزن الوسائط.");
+
+    const startResponse = await fetch("https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer " + connection.access_token,
+        "content-type": "application/json; charset=UTF-8",
+        "x-upload-content-type": asset.content_type || "video/mp4",
+        "x-upload-content-length": String(asset.size_bytes)
+      },
+      body: JSON.stringify({
+        snippet: { title, description, categoryId: "27" },
+        status: { privacyStatus: privacy }
+      })
+    });
+    if (!startResponse.ok || !startResponse.headers.get("location")) {
+      const errorPayload = await startResponse.json().catch(() => ({}));
+      throw new Error(errorPayload.error?.message || "رفض YouTube بدء رفع الفيديو.");
+    }
+
+    const uploadResponse = await fetch(startResponse.headers.get("location"), {
+      method: "PUT",
+      headers: {
+        "content-type": asset.content_type || "video/mp4",
+        "content-length": String(object.size || asset.size_bytes)
+      },
+      body: object.body
+    });
+    const uploaded = await uploadResponse.json().catch(() => ({}));
+    if (!uploadResponse.ok || !uploaded.id) {
+      throw new Error(uploaded.error?.message || "لم يؤكد YouTube اكتمال رفع الفيديو.");
+    }
+
+    const videoUrl = "https://www.youtube.com/watch?v=" + uploaded.id;
+    await env.DB.prepare(
+      "UPDATE publish_jobs SET status='published',external_post_id=?,external_url=?,published_at=?,updated_at=? WHERE id=? AND user_id=?"
+    ).bind(uploaded.id, videoUrl, Date.now(), Date.now(), jobId, user.user_id).run();
+    const usageDate = new Date().toISOString().slice(0, 10);
+    await env.DB.prepare(
+      "INSERT INTO usage_daily(user_id,usage_date,publishes_completed,updated_at) VALUES(?,?,1,?) ON CONFLICT(user_id,usage_date) DO UPDATE SET publishes_completed=publishes_completed+1,updated_at=excluded.updated_at"
+    ).bind(user.user_id, usageDate, Date.now()).run();
+    await env.DB.prepare("DELETE FROM stats_cache WHERE user_id=?").bind(user.user_id).run();
+    await env.DB.prepare(
+      "INSERT INTO audit_events(id,user_id,event_type,resource_type,resource_id,details_json,created_at) VALUES(?,?, 'youtube.video.published', 'publish_job', ?, ?, ?)"
+    ).bind(crypto.randomUUID(), user.user_id, jobId, JSON.stringify({ video_id: uploaded.id, asset_id: asset.id, privacy_status: privacy }), Date.now()).run();
+
+    return json({ success: true, status: "published", publish_job_id: jobId, video_id: uploaded.id, url: videoUrl, channel_name: channel.snippet?.title || "YouTube" });
+  } catch (error) {
+    console.error("YouTube publish failed:", { user_id: user.user_id, message: error?.message || "unknown" });
+    return json({ error: "تعذر نشر الفيديو على YouTube: " + String(error?.message || "خطأ غير معروف").slice(0, 240) }, 502);
+  }
+}
+
 async function fetchStats(userId, env, force = false) {
   const cached = await env.DB.prepare("SELECT payload,updated_at FROM stats_cache WHERE user_id=?").bind(userId).first();
   if (!force && cached && Date.now() - cached.updated_at < CACHE_TTL) return { ...JSON.parse(cached.payload), cached: true, updatedAt: cached.updated_at };
@@ -231,6 +355,7 @@ export default {
         const body = await request.json();
         if (!["youtube", "meta"].includes(body.provider)) return json({ error: "منصة غير معروفة." }, 400);
         await env.DB.prepare("DELETE FROM connections WHERE user_id=? AND provider=?").bind(user.user_id, body.provider).run();
+        await env.DB.prepare("DELETE FROM social_accounts WHERE user_id=? AND provider=?").bind(user.user_id, body.provider).run();
         await env.DB.prepare("DELETE FROM stats_cache WHERE user_id=?").bind(user.user_id).run();
         return json({ ok: true });
       }
@@ -243,6 +368,9 @@ export default {
         await env.DB.prepare("DELETE FROM stats_cache WHERE user_id=?").bind(user.user_id).run();
         await env.DB.prepare("DELETE FROM users WHERE id=?").bind(user.user_id).run();
         return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json", "set-cookie": clearCookie(), "cache-control": "no-store" } });
+      }
+      if (path === "/api/youtube/publish" && request.method === "POST") {
+        return publishYouTubeAsset(request, user, env);
       }
       if (path === "/api/connection-status") {
         const rows = await env.DB.prepare("SELECT provider FROM connections WHERE user_id=?").bind(user.user_id).all();
