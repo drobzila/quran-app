@@ -29,7 +29,7 @@ async function rendererRequest(env, path, init = {}) {
 }
 
 function safeFilename(value) {
-  const normalized = String(value || "Quran-video").replace(/[\\/:*?"<>|\r\n]+/g, "-").trim();
+  const normalized = String(value || "Quran-video").replaceAll("/", "-").replace(/[\\:*?"<>|\r\n]+/g, "-").trim();
   return (normalized || "Quran-video").slice(0, 90);
 }
 
@@ -158,6 +158,7 @@ async function syncRenderJob(userId, row, env) {
 async function createRenderJob(request, userId, env) {
   let body;
   try { body = await request.json(); } catch { return json({ error: "بيانات JSON غير صالحة." }, 400); }
+  if (!body || typeof body !== "object" || Array.isArray(body)) return json({ error: "بيانات الفيديو غير صالحة." }, 400);
   const surah = Number(body.surah);
   const ayahStart = Number(body.ayah_start);
   const ayahEnd = Number(body.ayah_end);
@@ -356,9 +357,10 @@ export async function handleStudioApi(request, env, user) {
     return json({ jobs: (rows.results || []).map(publicJob) });
   }
 
-  const jobMatch = path.match(/^\\/api\\/studio\\/render-jobs\\/([a-f0-9-]+)$/i);
-  if (jobMatch && request.method === "GET") {
-    let job = await getRenderJob(userId, jobMatch[1], env);
+  const jobPrefix = "/api/studio/render-jobs/";
+  const jobId = path.startsWith(jobPrefix) ? path.slice(jobPrefix.length) : "";
+  if (jobId && /^[a-f0-9-]+$/i.test(jobId) && request.method === "GET") {
+    let job = await getRenderJob(userId, jobId, env);
     if (!job) return json({ error: "المهمة غير موجودة." }, 404);
     job = await syncRenderJob(userId, job, env);
     const asset = job.output_asset_id
@@ -376,14 +378,18 @@ export async function handleStudioApi(request, env, user) {
     return json({ media: rows.results || [] });
   }
 
-  const downloadMatch = path.match(/^\\/api\\/studio\\/media\\/([A-Za-z0-9_-]+)\\/download$/);
-  if (downloadMatch && request.method === "GET") {
+  const mediaPrefix = "/api/studio/media/";
+  const mediaSuffix = "/download";
+  const mediaId = path.startsWith(mediaPrefix) && path.endsWith(mediaSuffix)
+    ? path.slice(mediaPrefix.length, -mediaSuffix.length)
+    : "";
+  if (mediaId && /^[A-Za-z0-9_-]+$/.test(mediaId) && request.method === "GET") {
     if (!env.MEDIA_BUCKET || typeof env.MEDIA_BUCKET.get !== "function") {
       return json({ error: "مخزن الوسائط غير متاح." }, 503);
     }
     const asset = await env.DB.prepare(
       "SELECT object_key,filename,content_type,size_bytes FROM media_assets WHERE id=? AND user_id=? AND status='ready'"
-    ).bind(downloadMatch[1], userId).first();
+    ).bind(mediaId, userId).first();
     if (!asset) return json({ error: "الملف غير موجود." }, 404);
     const object = await env.MEDIA_BUCKET.get(asset.object_key);
     if (!object) return json({ error: "ملف الفيديو غير موجود في التخزين." }, 404);
