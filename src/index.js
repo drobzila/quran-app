@@ -1,4 +1,4 @@
-const COOKIE = "nasamat.sid";
+import { handleStudioApi } from "./studio.js";\nconst COOKIE = "nasamat.sid";
 const SESSION_TTL = 60 * 60 * 24 * 14;
 const CACHE_TTL = 15 * 60;
 
@@ -218,7 +218,7 @@ export default {
       if (path.startsWith("/api/") || path.startsWith("/connect/") || path.startsWith("/oauth/")) {
         if (!user) return json({ error: "يرجى تسجيل الدخول." }, 401);
       }
-      if (path === "/api/me") return json({ username: user.username });
+      if (path.startsWith("/api/studio/")) return handleStudioApi(request, env, user);\n      if (path === "/api/me") return json({ username: user.username });
       if (path === "/api/stats" && request.method === "GET") return json(await fetchStats(user.user_id, env));
       if (path === "/api/refresh" && request.method === "POST") return json(await fetchStats(user.user_id, env, true));
       if (path === "/connect/youtube") return startOAuth(request, env, user, "youtube");
