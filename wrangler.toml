@@ -12,3 +12,8 @@ binding = "DB"
 database_name = "nasamat-quran"
 database_id = "62f3e666-ecd6-4d18-b37f-7808e00d08d1"
 migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "MEDIA_BUCKET"
+bucket_name = "nasamat-studio-media"
+
