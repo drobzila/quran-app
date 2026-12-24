@@ -72,7 +72,8 @@ async function syncRenderJob(userId, row, env) {
     ).bind(existingAsset.id, Date.now(), Date.now(), row.id, userId).run();
     return getRenderJob(userId, row.id, env);
   }
-  if (!row.renderer_job_id || row.status === "uploading") return row;
+  if (!row.renderer_job_id) return row;
+  if (row.status === "uploading" && Date.now() - Number(row.updated_at || 0) < 120000) return row;
 
   let response;
   try {
@@ -105,8 +106,8 @@ async function syncRenderJob(userId, row, env) {
   if (rendererJob.status !== "completed") return row;
 
   const claim = await env.DB.prepare(
-    "UPDATE render_jobs SET status='uploading', progress=90, updated_at=? WHERE id=? AND user_id=? AND status IN ('queued','rendering')"
-  ).bind(Date.now(), row.id, userId).run();
+    "UPDATE render_jobs SET status='uploading', progress=90, updated_at=? WHERE id=? AND user_id=? AND (status IN ('queued','rendering') OR (status='uploading' AND updated_at<?))"
+  ).bind(Date.now(), row.id, userId, Date.now() - 120000).run();
   if (!claim.meta?.changes) return getRenderJob(userId, row.id, env);
 
   const assetId = "asset_" + row.id;
@@ -143,10 +144,11 @@ async function syncRenderJob(userId, row, env) {
     await env.DB.prepare(
       "UPDATE render_jobs SET status='ready', progress=100, output_asset_id=?, error_code=NULL, error_message=NULL, completed_at=?, updated_at=? WHERE id=? AND user_id=?"
     ).bind(assetId, Date.now(), Date.now(), row.id, userId).run();
-    const usageDate = new Date().toISOString().slice(0, 10);
+    const usageDate = new Date(Number(row.created_at)).toISOString().slice(0, 10);
     await env.DB.prepare(
       "UPDATE usage_daily SET renders_completed=renders_completed+1, bytes_stored=bytes_stored+?, updated_at=? WHERE user_id=? AND usage_date=?"
     ).bind(size, Date.now(), userId, usageDate).run();
+    await rendererRequest(env, "/render/" + encodeURIComponent(row.renderer_job_id), { method: "DELETE" }).catch(() => {});
   } catch (error) {
     await env.DB.prepare(
       "UPDATE render_jobs SET status='rendering', error_code='media_store_pending', error_message=?, progress=85, updated_at=? WHERE id=? AND user_id=?"
