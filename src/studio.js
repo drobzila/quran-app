@@ -61,7 +61,9 @@ function publicJob(row) {
 }
 
 async function syncRenderJob(userId, row, env) {
-  if (!row || ["ready", "failed", "cancelled"].includes(row.status)) return row;
+  if (!row || ["ready", "cancelled"].includes(row.status)) return row;
+  // A renderer restart can erase its in-memory job while the Studio record remains.
+  // Keep renderer_job_missing recoverable so the same job ID can be resubmitted.
 
   const existingAsset = await env.DB.prepare(
     "SELECT id FROM media_assets WHERE render_job_id=? AND user_id=? AND status='ready'"
@@ -83,7 +85,7 @@ async function syncRenderJob(userId, row, env) {
   }
   if (response.status === 404) {
     const attempts = Number(row.renderer_attempts || 0);
-    if (attempts < 2) {
+    if (attempts < 5) {
       let options = {};
       try { options = JSON.parse(row.request_json || "{}"); } catch {}
       try {
@@ -102,7 +104,7 @@ async function syncRenderJob(userId, row, env) {
       } catch {}
     }
     await env.DB.prepare(
-      "UPDATE render_jobs SET status='failed', error_code='renderer_job_missing', error_message='تعذر استعادة مهمة الرندر بعد إعادة تشغيل الخدمة؛ يمكنك إعادة إنشاء الفيديو.', completed_at=?, updated_at=? WHERE id=? AND user_id=?"
+      "UPDATE render_jobs SET status='failed', error_code='renderer_job_missing', error_message='تعذر استعادة مهمة الرندر بعد عدة محاولات؛ يمكنك المحاولة مجدداً لاحقاً.', completed_at=?, updated_at=? WHERE id=? AND user_id=?"
     ).bind(Date.now(), Date.now(), row.id, userId).run();
     return getRenderJob(userId, row.id, env);
   }
