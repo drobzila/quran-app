@@ -1,4 +1,5 @@
 import { handleStudioApi } from "./studio.js";
+import { publishMetaAsset } from "./meta-publish.js";
 const COOKIE = "nasamat.sid";
 const SESSION_TTL = 60 * 60 * 24 * 14;
 const CACHE_TTL = 15 * 60;
@@ -95,7 +96,7 @@ async function startOAuth(request, env, user, provider) {
   }
   requireEnv(env, ["META_APP_ID", "META_REDIRECT_URI", "META_GRAPH_VERSION"]);
   const target = new URL("https://www.facebook.com/" + env.META_GRAPH_VERSION + "/dialog/oauth");
-  target.search = new URLSearchParams({ client_id: env.META_APP_ID, redirect_uri: env.META_REDIRECT_URI, response_type: "code", scope: "pages_show_list,pages_read_engagement,instagram_basic", state }).toString();
+  target.search = new URLSearchParams({ client_id: env.META_APP_ID, redirect_uri: env.META_REDIRECT_URI, response_type: "code", scope: "pages_show_list,pages_read_engagement,instagram_basic,instagram_content_publish,pages_manage_posts", state }).toString();
   return Response.redirect(target.toString(), 302);
 }
 async function oauthCallback(request, env, provider) {
@@ -378,6 +379,12 @@ export default {
       }
       if (path === "/api/youtube/publish" && request.method === "POST") {
         return publishYouTubeAsset(request, user, env);
+      }
+      if (path === "/api/meta/instagram/publish" && request.method === "POST") {
+        return publishMetaAsset(request, user, env, "instagram", { json, requireEnv, getConnection });
+      }
+      if (path === "/api/meta/facebook/publish" && request.method === "POST") {
+        return publishMetaAsset(request, user, env, "facebook", { json, requireEnv, getConnection });
       }
       if (path === "/api/connection-status") {
         const rows = await env.DB.prepare("SELECT provider FROM connections WHERE user_id=?").bind(user.user_id).all();
