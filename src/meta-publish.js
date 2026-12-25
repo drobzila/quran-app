@@ -124,7 +124,7 @@ export async function publishMetaAsset(request, user, env, provider, helpers) {
     "SELECT id,status,external_post_id,external_url FROM publish_jobs WHERE user_id=? AND provider=? AND idempotency_key=?"
   ).bind(user.user_id, provider, idempotencyKey).first();
   const alreadyPublished = await env.DB.prepare(
-    "SELECT id,external_post_id,external_url FROM publish_jobs WHERE user_id=? AND asset_id=? AND provider='published' AND status='published' ORDER BY published_at DESC LIMIT 1"
+    "SELECT id,external_post_id,external_url FROM publish_jobs WHERE user_id=? AND asset_id=? AND provider=? AND status='published' ORDER BY published_at DESC LIMIT 1"
   ).bind(user.user_id, assetId, provider).first();
   if (alreadyPublished) return json({ success: true, duplicate: true, status: "published", publish_job_id: alreadyPublished.id, post_id: alreadyPublished.external_post_id, url: alreadyPublished.external_url });
   if (previous?.status === "published") {
