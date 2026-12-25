@@ -84,8 +84,9 @@ async function publishFacebook(env, connection, asset, object, caption) {
   if (!connection.page_id || !connection.page_token) throw new Error("لم يتم العثور على صفحة Facebook صالحة. أعد ربط Meta.");
   const token = connection.page_token;
   const started = await graphPost(env, connection.page_id + "/video_reels", token, { upload_phase: "start" });
-  if (!started.video_id || !started.upload_url) throw new Error("لم تُرجع Meta بيانات جلسة رفع Facebook Reels المطلوبة.");
-  await uploadBinary(started.upload_url, token, object, asset.size_bytes, "facebook");
+  if (!started.video_id) throw new Error("لم تُرجع Meta معرّف جلسة رفع Facebook Reels.");
+  const uploadUrl = started.upload_url || ("https://rupload.facebook.com/video-upload/" + env.META_GRAPH_VERSION + "/" + started.video_id);
+  await uploadBinary(uploadUrl, token, object, asset.size_bytes, "facebook");
   const finished = await graphPost(env, connection.page_id + "/video_reels", token, {
     video_id: started.video_id,
     upload_phase: "finish",
@@ -122,6 +123,10 @@ export async function publishMetaAsset(request, user, env, provider, helpers) {
   const previous = await env.DB.prepare(
     "SELECT id,status,external_post_id,external_url FROM publish_jobs WHERE user_id=? AND provider=? AND idempotency_key=?"
   ).bind(user.user_id, provider, idempotencyKey).first();
+  const alreadyPublished = await env.DB.prepare(
+    "SELECT id,external_post_id,external_url FROM publish_jobs WHERE user_id=? AND asset_id=? AND provider='published' AND status='published' ORDER BY published_at DESC LIMIT 1"
+  ).bind(user.user_id, assetId, provider).first();
+  if (alreadyPublished) return json({ success: true, duplicate: true, status: "published", publish_job_id: alreadyPublished.id, post_id: alreadyPublished.external_post_id, url: alreadyPublished.external_url });
   if (previous?.status === "published") {
     return json({ success: true, duplicate: true, publish_job_id: previous.id, post_id: previous.external_post_id, url: previous.external_url, status: "published" });
   }
