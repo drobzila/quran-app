@@ -60,6 +60,7 @@ function publicJob(row) {
   else if (row.status === "uploading") { stage = "uploading"; message = "اكتمل إنشاء الفيديو؛ يجري نقله إلى التخزين والتحقق من ظهوره في مكتبتك."; }
   else if (row.status === "ready") { stage = "completed"; message = "تم حفظ الفيديو والتحقق من الملف. أصبح جاهزاً للمعاينة والتنزيل."; }
   else if (row.status === "failed") { stage = "failed"; message = "لم تكتمل المهمة. راجع سبب الخطأ أدناه."; }
+  else if (row.error_code === "media_store_pending") { stage = "uploading"; message = row.error_message || "اكتمل الفيديو، لكننا نعيد محاولة حفظه في مكتبتك."; }
   else if (progress < 20) { stage = "preparing_audio"; message = "يجري تحميل التلاوة وتجهيز المقاطع الصوتية للآيات المختارة."; }
   else if (progress < 76) { stage = "rendering_scene"; message = "يجري بناء المشهد القرآني ورسم الخلفية والنص والزخارف."; }
   else if (progress < 95) { stage = "encoding_video"; message = "اكتمل بناء المشهد؛ يجري دمج الصوت وترميز الفيديو بصيغة MP4."; }
