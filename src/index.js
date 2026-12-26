@@ -386,6 +386,15 @@ export default {
       if (path === "/api/meta/facebook/publish" && request.method === "POST") {
         return publishMetaAsset(request, user, env, "facebook", { json, requireEnv, getConnection });
       }
+      if (path === "/api/social-stats" && request.method === "GET") {
+        try {
+          const stats = await fetchStats(user.user_id, env, url.searchParams.get("refresh") === "1");
+          return json(stats, 200, { "Cache-Control": "no-store" });
+        } catch (error) {
+          console.error("Social stats fetch failed:", { user_id: user.user_id, message: error?.message || "unknown" });
+          return json({ error: "تعذر تحديث إحصائيات المنصات حالياً." }, 502);
+        }
+      }
       if (path === "/api/connection-status") {
         const rows = await env.DB.prepare("SELECT provider FROM connections WHERE user_id=?").bind(user.user_id).all();
         const connected = new Set((rows.results || []).map(r => r.provider));
