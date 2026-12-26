@@ -53,10 +53,23 @@ function publicJob(row) {
   if (!row) return null;
   let request = {};
   try { request = JSON.parse(row.request_json || "{}"); } catch {}
+  const progress = Number(row.progress || 0);
+  let stage = "starting";
+  let message = "تم تسجيل طلبك وتجهيز مهمة إنشاء الفيديو.";
+  if (row.status === "queued") { stage = "queued"; message = "طلبك في قائمة الانتظار، وسيبدأ المحرك فور توفر دوره."; }
+  else if (row.status === "uploading") { stage = "uploading"; message = "اكتمل إنشاء الفيديو؛ يجري نقله إلى التخزين والتحقق من ظهوره في مكتبتك."; }
+  else if (row.status === "ready") { stage = "completed"; message = "تم حفظ الفيديو والتحقق من الملف. أصبح جاهزاً للمعاينة والتنزيل."; }
+  else if (row.status === "failed") { stage = "failed"; message = "لم تكتمل المهمة. راجع سبب الخطأ أدناه."; }
+  else if (progress < 20) { stage = "preparing_audio"; message = "يجري تحميل التلاوة وتجهيز المقاطع الصوتية للآيات المختارة."; }
+  else if (progress < 76) { stage = "rendering_scene"; message = "يجري بناء المشهد القرآني ورسم الخلفية والنص والزخارف."; }
+  else if (progress < 95) { stage = "encoding_video"; message = "اكتمل بناء المشهد؛ يجري دمج الصوت وترميز الفيديو بصيغة MP4."; }
+  else { stage = "validating_video"; message = "يجري فحص الملف النهائي والتأكد من وجود الصورة والصوت والأبعاد الصحيحة."; }
   return {
     id: row.id,
     status: row.status,
-    progress: row.progress,
+    progress,
+    stage,
+    message,
     options: request,
     output_asset_id: row.output_asset_id,
     error_code: row.error_code,
@@ -120,7 +133,7 @@ async function syncRenderJob(userId, row, env) {
 
   const rendererJob = await response.json();
   if (rendererJob.status === "queued" || rendererJob.status === "rendering") {
-    const progress = Math.max(Number(row.progress || 5), rendererJob.status === "rendering" ? 25 : 5);
+    const progress = Math.max(Number(row.progress || 5), Math.min(89, Number(rendererJob.progress || 5)));
     await env.DB.prepare(
       "UPDATE render_jobs SET status='rendering', progress=?, updated_at=? WHERE id=? AND user_id=?"
     ).bind(progress, Date.now(), row.id, userId).run();
