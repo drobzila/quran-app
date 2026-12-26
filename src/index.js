@@ -400,7 +400,7 @@ export default {
         let body;
         try { body = await request.json(); } catch { return json({ error: "بيانات الاختيار غير صالحة." }, 400); }
         const pageId = String(body.page_id || "");
-        if (!/^\\d{1,40}$/.test(pageId)) return json({ error: "معرّف الصفحة غير صالح." }, 400);
+        if (!/^\d{1,40}$/.test(pageId)) return json({ error: "معرّف الصفحة غير صالح." }, 400);
         const connection = await getConnection(user.user_id, "meta", env);
         if (!connection) return json({ error: "اربط حساب Facebook أولاً." }, 401);
         const pages = Array.isArray(connection.pages) ? connection.pages : [];
