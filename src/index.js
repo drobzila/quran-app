@@ -129,9 +129,23 @@ async function oauthCallback(request, env, provider) {
     pagesUrl.search = new URLSearchParams({ fields: "id,name,access_token,fan_count,instagram_business_account{id,username,followers_count,media_count}", access_token: userToken }).toString();
     const pagesRes = await fetch(pagesUrl), pages = await pagesRes.json();
     if (!pagesRes.ok) throw new Error("تعذر قراءة صفحات Meta: " + (pages.error?.message || "API error"));
-    const page = (pages.data || []).find(p => p.instagram_business_account) || (pages.data || [])[0];
-    if (!page) throw new Error("لم يتم العثور على صفحة Facebook متاحة لهذا الحساب. تحقق من صلاحيات التطبيق وربط Instagram بصفحة.");
-    await saveConnection(row.user_id, provider, { page_id: page.id, page_name: page.name, page_token: page.access_token, page_followers: page.fan_count ?? null, instagram: page.instagram_business_account || null }, env);
+    const availablePages = (pages.data || []).filter(p => p.id && p.access_token).map(p => ({
+      page_id: String(p.id),
+      page_name: String(p.name || "Facebook Page"),
+      page_token: p.access_token,
+      page_followers: p.fan_count ?? null,
+      instagram: p.instagram_business_account || null
+    }));
+    if (!availablePages.length) throw new Error("لم يتم العثور على صفحات Facebook يمكنك إدارتها. تحقق من صلاحيات الصفحات في حسابك.");
+    const page = availablePages.find(p => p.instagram?.id) || availablePages[0];
+    await saveConnection(row.user_id, provider, {
+      pages: availablePages,
+      page_id: page.page_id,
+      page_name: page.page_name,
+      page_token: page.page_token,
+      page_followers: page.page_followers,
+      instagram: page.instagram
+    }, env);
   }
   const destination = provider === "youtube" ? "/dashboard/youtube?connected=1" : "/dashboard?connected=" + provider;
   return Response.redirect(new URL(destination, request.url).toString(), 302);
@@ -359,6 +373,52 @@ export default {
       if (path === "/connect/meta") return startOAuth(request, env, user, "meta");
       if (path === "/oauth/youtube/callback") return oauthCallback(request, env, "youtube");
       if (path === "/oauth/meta/callback") return oauthCallback(request, env, "meta");
+      if (path === "/api/meta/pages" && request.method === "GET") {
+        const connection = await getConnection(user.user_id, "meta", env);
+        if (!connection) return json({ connected: false, pages: [] });
+        const pages = Array.isArray(connection.pages) && connection.pages.length
+          ? connection.pages
+          : (connection.page_id ? [{
+              page_id: connection.page_id, page_name: connection.page_name,
+              page_followers: connection.page_followers, instagram: connection.instagram
+            }] : []);
+        return json({
+          connected: true,
+          selected_page_id: String(connection.page_id || ""),
+          pages: pages.map(page => ({
+            id: String(page.page_id || page.id || ""),
+            name: page.page_name || page.name || "Facebook Page",
+            followers: page.page_followers ?? page.fan_count ?? null,
+            instagram: page.instagram ? {
+              id: String(page.instagram.id || ""),
+              username: page.instagram.username || null
+            } : null
+          }))
+        });
+      }
+      if (path === "/api/meta/select-page" && request.method === "POST") {
+        let body;
+        try { body = await request.json(); } catch { return json({ error: "بيانات الاختيار غير صالحة." }, 400); }
+        const pageId = String(body.page_id || "");
+        if (!/^\\d{1,40}$/.test(pageId)) return json({ error: "معرّف الصفحة غير صالح." }, 400);
+        const connection = await getConnection(user.user_id, "meta", env);
+        if (!connection) return json({ error: "اربط حساب Facebook أولاً." }, 401);
+        const pages = Array.isArray(connection.pages) ? connection.pages : [];
+        const selected = pages.find(page => String(page.page_id || page.id) === pageId);
+        if (!selected) return json({ error: "هذه الصفحة غير موجودة ضمن الصفحات التي فوّضت نسمات بالوصول إليها." }, 404);
+        const next = {
+          ...connection,
+          page_id: String(selected.page_id || selected.id),
+          page_name: selected.page_name || selected.name || "Facebook Page",
+          page_token: selected.page_token,
+          page_followers: selected.page_followers ?? selected.fan_count ?? null,
+          instagram: selected.instagram || null
+        };
+        await saveConnection(user.user_id, "meta", next, env);
+        await env.DB.prepare("DELETE FROM stats_cache WHERE user_id=?").bind(user.user_id).run();
+        return json({ ok: true, selected_page_id: next.page_id, page_name: next.page_name,
+          instagram: next.instagram ? { id: next.instagram.id, username: next.instagram.username || null } : null });
+      }
       if (path === "/api/disconnect" && request.method === "POST") {
         const body = await request.json();
         if (!["youtube", "meta"].includes(body.provider)) return json({ error: "منصة غير معروفة." }, 400);
