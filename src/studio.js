@@ -390,6 +390,27 @@ export async function handleStudioApi(request, env, user) {
     }
   }
 
+  if (path === "/api/studio/estimate" && request.method === "POST") {
+    let body;
+    try { body = await request.json(); } catch { return json({ error: "بيانات JSON غير صالحة." }, 400); }
+    try {
+      const response = await rendererRequest(env, "/estimate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          surah: Number(body?.surah),
+          ayah_start: Number(body?.ayah_start),
+          ayah_end: Number(body?.ayah_end),
+          reciter: String(body?.reciter || "ar.husary")
+        })
+      });
+      const payload = await response.json().catch(() => ({}));
+      return json(payload, response.status);
+    } catch (error) {
+      return json({ error: error.message || "تعذر الاتصال بمحرك تقدير المدة." }, 503);
+    }
+  }
+
   if (path === "/api/studio/render-jobs" && request.method === "POST") {
     return createRenderJob(request, userId, env);
   }
