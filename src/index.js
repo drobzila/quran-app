@@ -389,7 +389,7 @@ export default {
       if (path === "/api/social-stats" && request.method === "GET") {
         try {
           const stats = await fetchStats(user.user_id, env, url.searchParams.get("refresh") === "1");
-          return json(stats, 200, { "Cache-Control": "no-store" });
+          return json(stats);
         } catch (error) {
           console.error("Social stats fetch failed:", { user_id: user.user_id, message: error?.message || "unknown" });
           return json({ error: "تعذر تحديث إحصائيات المنصات حالياً." }, 502);
