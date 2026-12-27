@@ -130,7 +130,7 @@ async function oauthCallback(request, env, provider) {
   const row = await env.DB.prepare("SELECT user_id FROM oauth_states WHERE state=? AND provider=? AND expires_at>?").bind(state, provider, Date.now()).first();
   if (!row) return html("انتهت صلاحية عملية الربط. ارجع إلى لوحة الإحصائيات وأعد المحاولة.", 400);
   const signedIn = await currentUser(request, env);
-  if (provider === "meta") { const access=await accessRequestStatus(row.user_id,env); if (access?.status!=="approved") return html("لم تعد صلاحية ربط Meta متاحة لهذا الحساب. ارجع إلى لوحة نسمات.",403); }
+  if (provider === "meta") { const access=await accessRequestStatus(row.user_id,env); if (!access || access.status==="rejected") return html("طلب الربط غير متاح حالياً. ارجع إلى نسمات وابدأ طلباً جديداً.",403); }
   if (!signedIn || signedIn.user_id !== row.user_id) return html("جلسة الدخول لا تطابق الحساب الذي بدأ الربط. سجّل الدخول إلى الحساب الصحيح ثم أعد المحاولة.", 403);
   await env.DB.prepare("DELETE FROM oauth_states WHERE state=?").bind(state).run();
   if (provider === "youtube") {
@@ -164,16 +164,26 @@ async function oauthCallback(request, env, provider) {
     }));
     if (!availablePages.length) throw new Error("لم يتم العثور على صفحات Facebook يمكنك إدارتها. تحقق من صلاحيات الصفحات في حسابك.");
     const page = availablePages.find(p => p.instagram?.id) || availablePages[0];
-    await saveConnection(row.user_id, provider, {
+    const metaPayload = {
       pages: availablePages,
       page_id: page.page_id,
       page_name: page.page_name,
       page_token: page.page_token,
       page_followers: page.page_followers,
       instagram: page.instagram
-    }, env);
+    };
+    const access = await accessRequestStatus(row.user_id, env);
+    if (access?.status === "approved") {
+      await saveConnection(row.user_id, provider, metaPayload, env);
+    } else if (access?.status === "pending") {
+      const encrypted = await encryptObject(metaPayload, env);
+      await env.DB.prepare("INSERT INTO pending_meta_connections(user_id,encrypted_payload,created_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET encrypted_payload=excluded.encrypted_payload,created_at=excluded.created_at")
+        .bind(row.user_id, encrypted, Date.now()).run();
+    } else {
+      return html("لم يعد طلب الربط متاحاً. ارجع إلى نسمات وابدأ طلباً جديداً.", 403);
+    }
   }
-  const destination = provider === "youtube" ? "/dashboard/youtube?connected=1" : "/dashboard?connected=" + provider;
+  const destination = provider === "youtube" ? "/dashboard/youtube?connected=1" : ((await accessRequestStatus(row.user_id, env))?.status === "approved" ? "/dashboard?connected=meta" : "/dashboard?connected=meta-pending");
   return Response.redirect(new URL(destination, request.url).toString(), 302);
 }
 async function googleToken(connection, env) {
@@ -407,15 +417,40 @@ export default {
         if (!owner) return json({error:"يلزم تسجيل دخول المسؤول."},401);
         if (path === "/api/owner/me" && request.method === "GET") return json({username:owner.username});
         if (path === "/api/owner/requests" && request.method === "GET") {
-          const rows=await env.DB.prepare("SELECT r.user_id,r.status,r.created_at,r.updated_at,u.username FROM connection_access_requests r JOIN users u ON u.id=r.user_id ORDER BY CASE r.status WHEN 'pending' THEN 0 ELSE 1 END,r.created_at DESC LIMIT 200").all();
-          return json({requests:rows.results||[]});
+          const rows=await env.DB.prepare("SELECT r.user_id,r.status,r.created_at,r.updated_at,u.username,p.encrypted_payload FROM connection_access_requests r JOIN users u ON u.id=r.user_id LEFT JOIN pending_meta_connections p ON p.user_id=r.user_id ORDER BY CASE r.status WHEN 'pending' THEN 0 ELSE 1 END,r.created_at DESC LIMIT 200").all();
+          const requests=[];
+          for (const row of rows.results||[]) {
+            let meta=null;
+            if (row.encrypted_payload) {
+              try {
+                const payload=await decryptObject(row.encrypted_payload,env);
+                meta={pages:(payload.pages||[]).map(page=>({id:String(page.page_id||""),name:page.page_name||"Facebook Page",instagram:page.instagram?{id:String(page.instagram.id||""),username:page.instagram.username||null}:null}))};
+              } catch { meta={error:"تعذر قراءة بيانات الحساب المشفّرة."}; }
+            }
+            requests.push({user_id:row.user_id,status:row.status,created_at:row.created_at,updated_at:row.updated_at,username:row.username,meta});
+          }
+          return json({requests});
         }
         if (path === "/api/owner/requests/decision" && request.method === "POST") {
           let body; try { body=await request.json(); } catch { return json({error:"الطلب غير صالح."},400); }
           const userId=Number(body.user_id), status=String(body.status||"");
           if (!Number.isSafeInteger(userId)||userId<1||!["approved","rejected"].includes(status)) return json({error:"قرار الموافقة غير صالح."},400);
-          const result=await env.DB.prepare("UPDATE connection_access_requests SET status=?,updated_at=? WHERE user_id=?").bind(status,Date.now(),userId).run();
-          if (!result.meta?.changes) return json({error:"لم يتم العثور على طلب المستخدم."},404);
+          const existing=await env.DB.prepare("SELECT status FROM connection_access_requests WHERE user_id=?").bind(userId).first();
+          if (!existing) return json({error:"لم يتم العثور على طلب المستخدم."},404);
+          if (status==="approved") {
+            const pending=await env.DB.prepare("SELECT encrypted_payload FROM pending_meta_connections WHERE user_id=?").bind(userId).first();
+            if (!pending) return json({error:"لم يكمل المستخدم تسجيل الدخول إلى Meta بعد. لا يمكن الموافقة قبل استلام بيانات الحساب والصفحة."},409);
+            await env.DB.batch([
+              env.DB.prepare("INSERT INTO connections(user_id,provider,encrypted_payload,updated_at) VALUES(?,'meta',?,?) ON CONFLICT(user_id,provider) DO UPDATE SET encrypted_payload=excluded.encrypted_payload,updated_at=excluded.updated_at").bind(userId,pending.encrypted_payload,Date.now()),
+              env.DB.prepare("UPDATE connection_access_requests SET status='approved',updated_at=? WHERE user_id=?").bind(Date.now(),userId),
+              env.DB.prepare("DELETE FROM pending_meta_connections WHERE user_id=?").bind(userId)
+            ]);
+          } else {
+            await env.DB.batch([
+              env.DB.prepare("UPDATE connection_access_requests SET status='rejected',updated_at=? WHERE user_id=?").bind(Date.now(),userId),
+              env.DB.prepare("DELETE FROM pending_meta_connections WHERE user_id=?").bind(userId)
+            ]);
+          }
           return json({ok:true});
         }
         return json({error:"مسار الإدارة غير موجود."},404);
@@ -444,10 +479,7 @@ export default {
       if (path === "/connect/youtube") return startOAuth(request, env, user, "youtube");
       if (path === "/connect/meta") {
         const access=await accessRequestStatus(user.user_id,env);
-        if (access?.status!=="approved") {
-          await ensureAccessRequest(user.user_id,env);
-          return html("<!doctype html><html lang='ar' dir='rtl'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>طلب الربط</title><body style='font-family:Arial;background:#f6f8f5;padding:40px;text-align:center;color:#173b2b'><h2>تم إرسال طلبك إلى مالك منصة نسمات القرآن</h2><p>سنُعلمك عندما تتم الموافقة على طلبك وإضافتك إلى قائمة المستخدمين المسموح لهم بالربط.</p><a href='/dashboard'>العودة إلى لوحة التحكم</a></body></html>",200);
-        }
+        if (access?.status!=="approved") await ensureAccessRequest(user.user_id,env);
         return startOAuth(request, env, user, "meta");
       }
       if (path === "/oauth/youtube/callback") return oauthCallback(request, env, "youtube");
@@ -512,6 +544,7 @@ export default {
         await env.DB.prepare("DELETE FROM sessions WHERE user_id=?").bind(user.user_id).run();
         await env.DB.prepare("DELETE FROM oauth_states WHERE user_id=?").bind(user.user_id).run();
         await env.DB.prepare("DELETE FROM connections WHERE user_id=?").bind(user.user_id).run();
+        await env.DB.prepare("DELETE FROM pending_meta_connections WHERE user_id=?").bind(user.user_id).run();
         await env.DB.prepare("DELETE FROM stats_cache WHERE user_id=?").bind(user.user_id).run();
         await env.DB.prepare("DELETE FROM users WHERE id=?").bind(user.user_id).run();
         return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json", "set-cookie": clearCookie(), "cache-control": "no-store" } });
