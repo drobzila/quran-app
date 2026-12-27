@@ -654,7 +654,8 @@ export default {
       if (path === "/api/connection-status") {
         const rows = await env.DB.prepare("SELECT provider FROM connections WHERE user_id=?").bind(user.user_id).all();
         const connected = new Set((rows.results || []).map(r => r.provider));
-        return json({ youtube: connected.has("youtube"), meta: connected.has("meta"), instagram: connected.has("instagram") });
+        const legacyMeta = connected.has("meta") ? await getConnection(user.user_id, "meta", env) : null;
+        return json({ youtube: connected.has("youtube"), meta: connected.has("meta"), instagram: connected.has("instagram") || Boolean(legacyMeta?.instagram?.id) });
       }
       return new Response("Not found", { status: 404 });
     } catch (error) {
