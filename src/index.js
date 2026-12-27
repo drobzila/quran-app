@@ -4,6 +4,7 @@ const COOKIE = "nasamat.sid";
 const OWNER_COOKIE = "nasamat.owner.sid";
 const SESSION_TTL = 60 * 60 * 24 * 14;
 const CACHE_TTL = 15 * 60;
+const INSTAGRAM_UNIFIED_CONFIG_ID = "1525758289528111";
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
 const html = (body, status = 200) => new Response(body, { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
@@ -120,17 +121,32 @@ async function startOAuth(request, env, user, provider) {
     return Response.redirect(target.toString(), 302);
   }
   requireEnv(env, ["META_APP_ID", "META_REDIRECT_URI", "META_GRAPH_VERSION"]);
+  if (provider === "instagram") {
+    const target = new URL("https://www.facebook.com/dialog/oauth");
+    target.search = new URLSearchParams({
+      client_id: env.META_APP_ID,
+      config_id: env.META_INSTAGRAM_CONFIG_ID || INSTAGRAM_UNIFIED_CONFIG_ID,
+      redirect_uri: env.META_REDIRECT_URI,
+      response_type: "code",
+      display: "popup",
+      prompt: "login",
+      state
+    }).toString();
+    return Response.redirect(target.toString(), 302);
+  }
   const target = new URL("https://www.facebook.com/" + env.META_GRAPH_VERSION + "/dialog/oauth");
   target.search = new URLSearchParams({ client_id: env.META_APP_ID, redirect_uri: env.META_REDIRECT_URI, response_type: "code", scope: "pages_show_list,pages_read_engagement,instagram_basic,instagram_content_publish,pages_manage_posts", state }).toString();
   return Response.redirect(target.toString(), 302);
 }
-async function oauthCallback(request, env, provider) {
+async function oauthCallback(request, env, expectedProvider) {
   const u = new URL(request.url), state = u.searchParams.get("state"), code = u.searchParams.get("code");
+  if (u.searchParams.get("error")) return html("تم إلغاء تسجيل الدخول أو رفضت Meta الطلب. يمكنك العودة إلى نسمات والمحاولة مجدداً.", 400);
   if (!state || !code) return html("فشل التحقق من موافقة المنصة. أعد المحاولة من لوحة الإحصائيات.", 400);
-  const row = await env.DB.prepare("SELECT user_id FROM oauth_states WHERE state=? AND provider=? AND expires_at>?").bind(state, provider, Date.now()).first();
-  if (!row) return html("انتهت صلاحية عملية الربط. ارجع إلى لوحة الإحصائيات وأعد المحاولة.", 400);
+  const row = await env.DB.prepare("SELECT user_id,provider FROM oauth_states WHERE state=? AND expires_at>?").bind(state, Date.now()).first();
+  if (!row || !["youtube", "meta", "instagram"].includes(row.provider) || (expectedProvider !== "auto" && row.provider !== expectedProvider)) return html("انتهت صلاحية عملية الربط أو أن مسار العودة غير مطابق. ارجع إلى نسمات وأعد المحاولة.", 400);
+  const provider = row.provider;
   const signedIn = await currentUser(request, env);
-  if (provider === "meta") { const access=await accessRequestStatus(row.user_id,env); if (!access || access.status==="rejected") return html("طلب الربط غير متاح حالياً. ارجع إلى نسمات وابدأ طلباً جديداً.",403); }
+  if (provider === "meta" || provider === "instagram") { const access=await accessRequestStatus(row.user_id,env); if (!access || access.status==="rejected") return html("طلب الربط غير متاح حالياً. ارجع إلى نسمات وابدأ طلباً جديداً.",403); }
   if (!signedIn || signedIn.user_id !== row.user_id) return html("جلسة الدخول لا تطابق الحساب الذي بدأ الربط. سجّل الدخول إلى الحساب الصحيح ثم أعد المحاولة.", 403);
   await env.DB.prepare("DELETE FROM oauth_states WHERE state=?").bind(state).run();
   if (provider === "youtube") {
@@ -140,6 +156,43 @@ async function oauthCallback(request, env, provider) {
     if (!tokenRes.ok) throw new Error("تعذر إكمال ربط YouTube: " + (token.error_description || token.error || "OAuth error"));
     const previous = await getConnection(row.user_id, provider, env);
     await saveConnection(row.user_id, provider, { access_token: token.access_token, refresh_token: token.refresh_token || previous?.refresh_token, expires_at: Date.now() + (token.expires_in || 3600) * 1000 }, env);
+  } else if (provider === "instagram") {
+    requireEnv(env, ["META_APP_ID", "META_APP_SECRET", "META_GRAPH_VERSION", "TOKEN_ENCRYPTION_KEY"]);
+    const tokenUrl = new URL("https://graph.facebook.com/" + env.META_GRAPH_VERSION + "/oauth/access_token");
+    tokenUrl.search = new URLSearchParams({ client_id: env.META_APP_ID, client_secret: env.META_APP_SECRET, code }).toString();
+    const tokenRes = await fetch(tokenUrl);
+    const token = await tokenRes.json();
+    if (!tokenRes.ok || !token.access_token) throw new Error("تعذر إكمال Unified Login: " + (token.error?.message || "OAuth error"));
+    const meUrl = new URL("https://graph.facebook.com/" + env.META_GRAPH_VERSION + "/me");
+    meUrl.search = new URLSearchParams({ fields: "client_business_id", access_token: token.access_token }).toString();
+    const meRes = await fetch(meUrl), me = await meRes.json();
+    if (!meRes.ok || !me.client_business_id) throw new Error("لم تتمكن Meta من تحديد ملف النشاط التجاري الذي فوّض الحساب.");
+    const accountsUrl = new URL("https://graph.facebook.com/" + env.META_GRAPH_VERSION + "/me/assigned_instagram_accounts");
+    accountsUrl.search = new URLSearchParams({ fields: "id,username", access_token: token.access_token }).toString();
+    const accountsRes = await fetch(accountsUrl), accountsData = await accountsRes.json();
+    if (!accountsRes.ok) throw new Error("تعذر جلب حسابات Instagram المفوضة: " + (accountsData.error?.message || "API error"));
+    const accounts = (accountsData.data || []).filter(account => account.id).map(account => ({ id: String(account.id), username: account.username || null }));
+    if (!accounts.length) throw new Error("لم تشارك أي حساب Instagram احترافي مع نسمات. تحقق من اختيار الحساب داخل نافذة Meta.");
+    const instagramPayload = {
+      token_type: "business_integration_system_user",
+      access_token: token.access_token,
+      expires_in: token.expires_in ?? null,
+      expires_at: token.expires_in ? Date.now() + Number(token.expires_in) * 1000 : null,
+      client_business_id: String(me.client_business_id),
+      config_id: env.META_INSTAGRAM_CONFIG_ID || INSTAGRAM_UNIFIED_CONFIG_ID,
+      instagram_accounts: accounts,
+      instagram: accounts[0]
+    };
+    const access = await accessRequestStatus(row.user_id, env);
+    if (access?.status === "approved") {
+      await saveConnection(row.user_id, "instagram", instagramPayload, env);
+    } else if (access?.status === "pending") {
+      const encrypted = await encryptObject(instagramPayload, env);
+      await env.DB.prepare("INSERT INTO pending_instagram_connections(user_id,encrypted_payload,created_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET encrypted_payload=excluded.encrypted_payload,created_at=excluded.created_at")
+        .bind(row.user_id, encrypted, Date.now()).run();
+    } else {
+      return html("لم يعد طلب الربط متاحاً. ارجع إلى نسمات وابدأ طلباً جديداً.", 403);
+    }
   } else {
     requireEnv(env, ["META_APP_ID", "META_APP_SECRET", "META_REDIRECT_URI", "META_GRAPH_VERSION"]);
     const tokenUrl = new URL("https://graph.facebook.com/" + env.META_GRAPH_VERSION + "/oauth/access_token");
@@ -183,7 +236,12 @@ async function oauthCallback(request, env, provider) {
       return html("لم يعد طلب الربط متاحاً. ارجع إلى نسمات وابدأ طلباً جديداً.", 403);
     }
   }
-  const destination = provider === "youtube" ? "/dashboard/youtube?connected=1" : ((await accessRequestStatus(row.user_id, env))?.status === "approved" ? "/dashboard?connected=meta" : "/dashboard?connected=meta-pending");
+  const approved = (await accessRequestStatus(row.user_id, env))?.status === "approved";
+  const destination = provider === "youtube"
+    ? "/dashboard/youtube?connected=1"
+    : provider === "instagram"
+      ? (approved ? "/dashboard?connected=instagram" : "/dashboard?connected=instagram-pending")
+      : (approved ? "/dashboard?connected=meta" : "/dashboard?connected=meta-pending");
   return Response.redirect(new URL(destination, request.url).toString(), 302);
 }
 async function googleToken(connection, env) {
@@ -355,6 +413,14 @@ async function fetchStats(userId, env, force = false) {
       result.instagram = { connected: true, name: ig.username || meta.instagram.username, image: ig.profile_picture_url, followers: Number(ig.followers_count || 0), posts: Number(ig.media_count || 0) };
     }
   }
+  const instagramConnection = await getConnection(userId, "instagram", env);
+  if (instagramConnection?.access_token && instagramConnection.instagram?.id) {
+    const igUrl = new URL("https://graph.facebook.com/" + env.META_GRAPH_VERSION + "/" + instagramConnection.instagram.id);
+    igUrl.search = new URLSearchParams({ fields: "id,username,followers_count,media_count,profile_picture_url", access_token: instagramConnection.access_token }).toString();
+    const igRes = await fetch(igUrl), ig = await igRes.json();
+    if (!igRes.ok) throw new Error("تعذر جلب إحصائيات Instagram: " + (ig.error?.message || "API error"));
+    result.instagram = { connected: true, name: ig.username || instagramConnection.instagram.username, image: ig.profile_picture_url, followers: Number(ig.followers_count || 0), posts: Number(ig.media_count || 0) };
+  }
   await env.DB.prepare("INSERT INTO stats_cache(user_id,payload,updated_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at").bind(userId, JSON.stringify(result), result.updatedAt).run();
   return result;
 }
@@ -422,7 +488,7 @@ export default {
         if (!owner) return json({error:"يلزم تسجيل دخول المسؤول."},401);
         if (path === "/api/owner/me" && request.method === "GET") return json({username:owner.username});
         if (path === "/api/owner/requests" && request.method === "GET") {
-          const rows=await env.DB.prepare("SELECT r.user_id,r.status,r.created_at,r.updated_at,u.username,p.encrypted_payload FROM connection_access_requests r JOIN users u ON u.id=r.user_id LEFT JOIN pending_meta_connections p ON p.user_id=r.user_id ORDER BY CASE r.status WHEN 'pending' THEN 0 ELSE 1 END,r.created_at DESC LIMIT 200").all();
+          const rows=await env.DB.prepare("SELECT r.user_id,r.status,r.created_at,r.updated_at,u.username,p.encrypted_payload,ip.encrypted_payload AS instagram_payload FROM connection_access_requests r JOIN users u ON u.id=r.user_id LEFT JOIN pending_meta_connections p ON p.user_id=r.user_id LEFT JOIN pending_instagram_connections ip ON ip.user_id=r.user_id ORDER BY CASE r.status WHEN 'pending' THEN 0 ELSE 1 END,r.created_at DESC LIMIT 200").all();
           const requests=[];
           for (const row of rows.results||[]) {
             let meta=null;
@@ -432,7 +498,14 @@ export default {
                 meta={pages:(payload.pages||[]).map(page=>({id:String(page.page_id||""),name:page.page_name||"Facebook Page",instagram:page.instagram?{id:String(page.instagram.id||""),username:page.instagram.username||null}:null}))};
               } catch { meta={error:"تعذر قراءة بيانات الحساب المشفّرة."}; }
             }
-            requests.push({user_id:row.user_id,status:row.status,created_at:row.created_at,updated_at:row.updated_at,username:row.username,meta});
+            let instagram=null;
+            if (row.instagram_payload) {
+              try {
+                const payload=await decryptObject(row.instagram_payload,env);
+                instagram={accounts:(payload.instagram_accounts||[]).map(account=>({id:String(account.id||""),username:account.username||null}))};
+              } catch { instagram={error:"تعذر قراءة بيانات Instagram المشفّرة."}; }
+            }
+            requests.push({user_id:row.user_id,status:row.status,created_at:row.created_at,updated_at:row.updated_at,username:row.username,meta,instagram});
           }
           return json({requests});
         }
@@ -443,17 +516,21 @@ export default {
           const existing=await env.DB.prepare("SELECT status FROM connection_access_requests WHERE user_id=?").bind(userId).first();
           if (!existing) return json({error:"لم يتم العثور على طلب المستخدم."},404);
           if (status==="approved") {
-            const pending=await env.DB.prepare("SELECT encrypted_payload FROM pending_meta_connections WHERE user_id=?").bind(userId).first();
-            if (!pending) return json({error:"لم يكمل المستخدم تسجيل الدخول إلى Meta بعد. لا يمكن الموافقة قبل استلام بيانات الحساب والصفحة."},409);
-            await env.DB.batch([
-              env.DB.prepare("INSERT INTO connections(user_id,provider,encrypted_payload,updated_at) VALUES(?,'meta',?,?) ON CONFLICT(user_id,provider) DO UPDATE SET encrypted_payload=excluded.encrypted_payload,updated_at=excluded.updated_at").bind(userId,pending.encrypted_payload,Date.now()),
-              env.DB.prepare("UPDATE connection_access_requests SET status='approved',updated_at=? WHERE user_id=?").bind(Date.now(),userId),
-              env.DB.prepare("DELETE FROM pending_meta_connections WHERE user_id=?").bind(userId)
-            ]);
+            const pendingMeta=await env.DB.prepare("SELECT encrypted_payload FROM pending_meta_connections WHERE user_id=?").bind(userId).first();
+            const pendingInstagram=await env.DB.prepare("SELECT encrypted_payload FROM pending_instagram_connections WHERE user_id=?").bind(userId).first();
+            if (!pendingMeta && !pendingInstagram) return json({error:"لم يكمل المستخدم تسجيل الدخول إلى Facebook أو Instagram بعد. لا يمكن الموافقة قبل استلام بيانات الحساب."},409);
+            const statements=[];
+            if (pendingMeta) statements.push(env.DB.prepare("INSERT INTO connections(user_id,provider,encrypted_payload,updated_at) VALUES(?,'meta',?,?) ON CONFLICT(user_id,provider) DO UPDATE SET encrypted_payload=excluded.encrypted_payload,updated_at=excluded.updated_at").bind(userId,pendingMeta.encrypted_payload,Date.now()));
+            if (pendingInstagram) statements.push(env.DB.prepare("INSERT INTO connections(user_id,provider,encrypted_payload,updated_at) VALUES(?,'instagram',?,?) ON CONFLICT(user_id,provider) DO UPDATE SET encrypted_payload=excluded.encrypted_payload,updated_at=excluded.updated_at").bind(userId,pendingInstagram.encrypted_payload,Date.now()));
+            statements.push(env.DB.prepare("UPDATE connection_access_requests SET status='approved',updated_at=? WHERE user_id=?").bind(Date.now(),userId));
+            statements.push(env.DB.prepare("DELETE FROM pending_meta_connections WHERE user_id=?").bind(userId));
+            statements.push(env.DB.prepare("DELETE FROM pending_instagram_connections WHERE user_id=?").bind(userId));
+            await env.DB.batch(statements);
           } else {
             await env.DB.batch([
               env.DB.prepare("UPDATE connection_access_requests SET status='rejected',updated_at=? WHERE user_id=?").bind(Date.now(),userId),
-              env.DB.prepare("DELETE FROM pending_meta_connections WHERE user_id=?").bind(userId)
+              env.DB.prepare("DELETE FROM pending_meta_connections WHERE user_id=?").bind(userId),
+              env.DB.prepare("DELETE FROM pending_instagram_connections WHERE user_id=?").bind(userId)
             ]);
           }
           return json({ok:true});
@@ -482,13 +559,14 @@ export default {
       if (path === "/api/stats" && request.method === "GET") return json(await fetchStats(user.user_id, env));
       if (path === "/api/refresh" && request.method === "POST") return json(await fetchStats(user.user_id, env, true));
       if (path === "/connect/youtube") return startOAuth(request, env, user, "youtube");
-      if (path === "/connect/meta") {
+      if (path === "/connect/meta" || path === "/connect/instagram") {
+        const provider = path.endsWith("/instagram") ? "instagram" : "meta";
         const access=await accessRequestStatus(user.user_id,env);
         if (access?.status!=="approved") await ensureAccessRequest(user.user_id,env);
-        return startOAuth(request, env, user, "meta");
+        return startOAuth(request, env, user, provider);
       }
       if (path === "/oauth/youtube/callback") return oauthCallback(request, env, "youtube");
-      if (path === "/oauth/meta/callback") return oauthCallback(request, env, "meta");
+      if (path === "/oauth/meta/callback") return oauthCallback(request, env, "auto");
       if (path === "/api/meta/pages" && request.method === "GET") {
         const connection = await getConnection(user.user_id, "meta", env);
         if (!connection) return json({ connected: false, pages: [] });
@@ -537,7 +615,7 @@ export default {
       }
       if (path === "/api/disconnect" && request.method === "POST") {
         const body = await request.json();
-        if (!["youtube", "meta"].includes(body.provider)) return json({ error: "منصة غير معروفة." }, 400);
+        if (!["youtube", "meta", "instagram"].includes(body.provider)) return json({ error: "منصة غير معروفة." }, 400);
         await env.DB.prepare("DELETE FROM connections WHERE user_id=? AND provider=?").bind(user.user_id, body.provider).run();
         await env.DB.prepare("DELETE FROM social_accounts WHERE user_id=? AND provider=?").bind(user.user_id, body.provider).run();
         await env.DB.prepare("DELETE FROM stats_cache WHERE user_id=?").bind(user.user_id).run();
@@ -550,6 +628,7 @@ export default {
         await env.DB.prepare("DELETE FROM oauth_states WHERE user_id=?").bind(user.user_id).run();
         await env.DB.prepare("DELETE FROM connections WHERE user_id=?").bind(user.user_id).run();
         await env.DB.prepare("DELETE FROM pending_meta_connections WHERE user_id=?").bind(user.user_id).run();
+        await env.DB.prepare("DELETE FROM pending_instagram_connections WHERE user_id=?").bind(user.user_id).run();
         await env.DB.prepare("DELETE FROM stats_cache WHERE user_id=?").bind(user.user_id).run();
         await env.DB.prepare("DELETE FROM users WHERE id=?").bind(user.user_id).run();
         return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json", "set-cookie": clearCookie(), "cache-control": "no-store" } });
@@ -575,7 +654,7 @@ export default {
       if (path === "/api/connection-status") {
         const rows = await env.DB.prepare("SELECT provider FROM connections WHERE user_id=?").bind(user.user_id).all();
         const connected = new Set((rows.results || []).map(r => r.provider));
-        return json({ youtube: connected.has("youtube"), meta: connected.has("meta") });
+        return json({ youtube: connected.has("youtube"), meta: connected.has("meta"), instagram: connected.has("instagram") });
       }
       return new Response("Not found", { status: 404 });
     } catch (error) {
