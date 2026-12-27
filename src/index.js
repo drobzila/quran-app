@@ -1,6 +1,7 @@
 import { handleStudioApi } from "./studio.js";
 import { publishMetaAsset } from "./meta-publish.js";
 const COOKIE = "nasamat.sid";
+const OWNER_COOKIE = "nasamat.owner.sid";
 const SESSION_TTL = 60 * 60 * 24 * 14;
 const CACHE_TTL = 15 * 60;
 
@@ -30,6 +31,30 @@ function cookies(request) {
   return Object.fromEntries((request.headers.get("Cookie") || "").split(";").map(v => v.trim()).filter(Boolean).map(v => {
     const i = v.indexOf("="); return [v.slice(0, i), v.slice(i + 1)];
   }));
+}
+async function currentOwner(request, env) {
+  const raw = cookies(request)[OWNER_COOKIE];
+  if (!raw || !env.SESSION_SECRET) return null;
+  const [token, signature] = raw.split(".");
+  if (!token || !signature || await hmac(token, env.SESSION_SECRET) !== signature) return null;
+  return env.DB.prepare("SELECT id,username FROM platform_owner WHERE id=1 AND disabled=0 AND session_token_hash=? AND session_expires_at>?").bind(await sha(token), Date.now()).first();
+}
+async function setOwnerSession(env) {
+  requireEnv(env, ["SESSION_SECRET"]);
+  const token = randomToken(), expires = Date.now() + SESSION_TTL * 1000;
+  await env.DB.prepare("UPDATE platform_owner SET session_token_hash=?,session_expires_at=? WHERE id=1").bind(await sha(token), expires).run();
+  return `${OWNER_COOKIE}=${token}.${await hmac(token, env.SESSION_SECRET)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_TTL}`;
+}
+function clearOwnerCookie() { return `${OWNER_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`; }
+async function accessRequestStatus(userId, env) {
+  return env.DB.prepare("SELECT status,created_at,updated_at FROM connection_access_requests WHERE user_id=? ORDER BY created_at DESC LIMIT 1").bind(userId).first();
+}
+async function ensureAccessRequest(userId, env) {
+  const existing = await accessRequestStatus(userId, env);
+  if (existing?.status === "pending" || existing?.status === "approved") return existing;
+  const now = Date.now();
+  await env.DB.prepare("INSERT INTO connection_access_requests(user_id,status,created_at,updated_at) VALUES(?,'pending',?,?) ON CONFLICT(user_id) DO UPDATE SET status='pending',created_at=excluded.created_at,updated_at=excluded.updated_at").bind(userId,now,now).run();
+  return accessRequestStatus(userId,env);
 }
 async function currentUser(request, env) {
   const raw = cookies(request)[COOKIE];
@@ -105,6 +130,7 @@ async function oauthCallback(request, env, provider) {
   const row = await env.DB.prepare("SELECT user_id FROM oauth_states WHERE state=? AND provider=? AND expires_at>?").bind(state, provider, Date.now()).first();
   if (!row) return html("انتهت صلاحية عملية الربط. ارجع إلى لوحة الإحصائيات وأعد المحاولة.", 400);
   const signedIn = await currentUser(request, env);
+  if (provider === "meta") { const access=await accessRequestStatus(row.user_id,env); if (access?.status!=="approved") return html("لم تعد صلاحية ربط Meta متاحة لهذا الحساب. ارجع إلى لوحة نسمات.",403); }
   if (!signedIn || signedIn.user_id !== row.user_id) return html("جلسة الدخول لا تطابق الحساب الذي بدأ الربط. سجّل الدخول إلى الحساب الصحيح ثم أعد المحاولة.", 403);
   await env.DB.prepare("DELETE FROM oauth_states WHERE state=?").bind(state).run();
   if (provider === "youtube") {
@@ -357,10 +383,56 @@ export default {
         if (!user || !(await verifyPassword(password, user.password_salt, user.password_hash))) return Response.redirect(new URL("/login?error=1", request.url), 303);
         return new Response(null, { status: 303, headers: { location: "/dashboard", "set-cookie": await setSession(user.id, env) } });
       }
+      if (path === "/api/owner/setup" && request.method === "POST") {
+        let body; try { body = await request.json(); } catch { return json({error:"بيانات الإعداد غير صالحة."},400); }
+        if (!env.OWNER_SETUP_SECRET || String(body.setup_key || "") !== env.OWNER_SETUP_SECRET) return json({error:"مفتاح التهيئة غير صحيح أو غير مضبوط في إعدادات الخادم."},403);
+        if (String(body.username || "") !== "nasamat_owner") return json({error:"اسم المسؤول المعتمد هو nasamat_owner."},400);
+        const password=String(body.password||"");
+        if (password.length<12 || new TextEncoder().encode(password).length>128) return json({error:"اختر كلمة مرور من 12 حرفاً على الأقل وبحد أقصى 128 بايت."},400);
+        const existing=await env.DB.prepare("SELECT id FROM platform_owner WHERE id=1").first();
+        if (existing) return json({error:"تم إعداد حساب المسؤول مسبقاً. استخدم صفحة تسجيل الدخول."},409);
+        const pass=await passwordHash(password);
+        await env.DB.prepare("INSERT INTO platform_owner(id,username,password_hash,password_salt,created_at,disabled) VALUES(1,'nasamat_owner',?,?,?,0)").bind(pass.hash,pass.salt,Date.now()).run();
+        return json({ok:true,redirect:"/owner/login"});
+      }
+      if (path === "/api/owner/login" && request.method === "POST") {
+        let body; try { body=await request.json(); } catch { return json({error:"بيانات الدخول غير صالحة."},400); }
+        const owner=await env.DB.prepare("SELECT username,password_hash,password_salt,disabled FROM platform_owner WHERE id=1").first();
+        if (!owner || owner.disabled || body.username!=="nasamat_owner" || !(await verifyPassword(String(body.password||""),owner.password_salt,owner.password_hash))) return json({error:"اسم المستخدم أو كلمة المرور غير صحيحين."},401);
+        return new Response(JSON.stringify({ok:true}),{headers:{"content-type":"application/json","cache-control":"no-store","set-cookie":await setOwnerSession(env)}});
+      }
+      if (path === "/api/owner/logout" && request.method === "POST") return new Response(JSON.stringify({ok:true}),{headers:{"content-type":"application/json","set-cookie":clearOwnerCookie(),"cache-control":"no-store"}});
+      if (path.startsWith("/api/owner/")) {
+        const owner=await currentOwner(request,env);
+        if (!owner) return json({error:"يلزم تسجيل دخول المسؤول."},401);
+        if (path === "/api/owner/me" && request.method === "GET") return json({username:owner.username});
+        if (path === "/api/owner/requests" && request.method === "GET") {
+          const rows=await env.DB.prepare("SELECT r.user_id,r.status,r.created_at,r.updated_at,u.username FROM connection_access_requests r JOIN users u ON u.id=r.user_id ORDER BY CASE r.status WHEN 'pending' THEN 0 ELSE 1 END,r.created_at DESC LIMIT 200").all();
+          return json({requests:rows.results||[]});
+        }
+        if (path === "/api/owner/requests/decision" && request.method === "POST") {
+          let body; try { body=await request.json(); } catch { return json({error:"الطلب غير صالح."},400); }
+          const userId=Number(body.user_id), status=String(body.status||"");
+          if (!Number.isSafeInteger(userId)||userId<1||!["approved","rejected"].includes(status)) return json({error:"قرار الموافقة غير صالح."},400);
+          const result=await env.DB.prepare("UPDATE connection_access_requests SET status=?,updated_at=? WHERE user_id=?").bind(status,Date.now(),userId).run();
+          if (!result.meta?.changes) return json({error:"لم يتم العثور على طلب المستخدم."},404);
+          return json({ok:true});
+        }
+        return json({error:"مسار الإدارة غير موجود."},404);
+      }
       const user = await currentUser(request, env);
       if (path === "/logout" && request.method === "POST") {
         if (user) { const token = cookies(request)[COOKIE]?.split(".")[0]; if (token) await env.DB.prepare("DELETE FROM sessions WHERE token_hash=?").bind(await sha(token)).run(); }
         return new Response(null, { status: 303, headers: { location: "/login", "set-cookie": clearCookie() } });
+      }
+      if (path === "/api/access-request" && request.method === "POST") {
+        if (!user) return json({error:"يرجى تسجيل الدخول."},401);
+        const requestRow=await ensureAccessRequest(user.user_id,env);
+        return json({status:requestRow.status,message:requestRow.status==="approved"?"تمت الموافقة على طلبك. يمكنك ربط Facebook وInstagram.":"تم إرسال طلب ربط حساباتك إلى مالك منصة نسمات القرآن. سنُعلمك عندما تتم الموافقة على طلبك."});
+      }
+      if (path === "/api/access-status" && request.method === "GET") {
+        if (!user) return json({error:"يرجى تسجيل الدخول."},401);
+        return json({request:await accessRequestStatus(user.user_id,env)});
       }
       if (path.startsWith("/api/") || path.startsWith("/connect/") || path.startsWith("/oauth/")) {
         if (!user) return json({ error: "يرجى تسجيل الدخول." }, 401);
@@ -370,7 +442,14 @@ export default {
       if (path === "/api/stats" && request.method === "GET") return json(await fetchStats(user.user_id, env));
       if (path === "/api/refresh" && request.method === "POST") return json(await fetchStats(user.user_id, env, true));
       if (path === "/connect/youtube") return startOAuth(request, env, user, "youtube");
-      if (path === "/connect/meta") return startOAuth(request, env, user, "meta");
+      if (path === "/connect/meta") {
+        const access=await accessRequestStatus(user.user_id,env);
+        if (access?.status!=="approved") {
+          await ensureAccessRequest(user.user_id,env);
+          return html("<!doctype html><html lang='ar' dir='rtl'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>طلب الربط</title><body style='font-family:Arial;background:#f6f8f5;padding:40px;text-align:center;color:#173b2b'><h2>تم إرسال طلبك إلى مالك منصة نسمات القرآن</h2><p>سنُعلمك عندما تتم الموافقة على طلبك وإضافتك إلى قائمة المستخدمين المسموح لهم بالربط.</p><a href='/dashboard'>العودة إلى لوحة التحكم</a></body></html>",200);
+        }
+        return startOAuth(request, env, user, "meta");
+      }
       if (path === "/oauth/youtube/callback") return oauthCallback(request, env, "youtube");
       if (path === "/oauth/meta/callback") return oauthCallback(request, env, "meta");
       if (path === "/api/meta/pages" && request.method === "GET") {
