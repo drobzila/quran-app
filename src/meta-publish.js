@@ -45,8 +45,9 @@ async function uploadBinary(urlValue, token, object, size, mode) {
 }
 
 async function publishInstagram(env, connection, asset, object, caption) {
-  if (!connection.instagram?.id) throw new Error("لا يوجد حساب Instagram احترافي مرتبط بصفحة Facebook. أعد ربط Meta وتحقق من ربط الحسابين.");
-  const token = connection.page_token;
+  if (!connection.instagram?.id) throw new Error("لا يوجد حساب Instagram احترافي مرتبط بهذا التفويض. أعد ربط Instagram وتحقق من مشاركة الحساب.");
+  const token = connection.access_token || connection.page_token;
+  if (!token) throw new Error("رمز الوصول إلى Instagram غير متاح. أعد ربط الحساب.");
   const container = await graphPost(env, connection.instagram.id + "/media", token, {
     media_type: "REELS",
     upload_type: "resumable",
@@ -143,9 +144,12 @@ export async function publishMetaAsset(request, user, env, provider, helpers) {
   let jobId = null;
   try {
     requireEnv(env, ["META_GRAPH_VERSION", "TOKEN_ENCRYPTION_KEY"]);
-    const connection = await getConnection(user.user_id, "meta", env);
-    if (!connection?.page_token) return json({ error: "اربط حساب Facebook وInstagram من صفحة الحسابات أولاً." }, 401);
-    if (provider === "instagram" && !connection.instagram?.id) return json({ error: "حساب Instagram الاحترافي غير مرتبط بصفحة Facebook." }, 400);
+    const connection = provider === "instagram"
+      ? ((await getConnection(user.user_id, "instagram", env)) || await getConnection(user.user_id, "meta", env))
+      : await getConnection(user.user_id, "meta", env);
+    const instagramToken = connection?.access_token || connection?.page_token;
+    if (provider === "instagram" && (!connection?.instagram?.id || !instagramToken)) return json({ error: "اربط حساب Instagram الاحترافي أولاً من صفحة الحسابات." }, 401);
+    if (provider === "facebook" && !connection?.page_token) return json({ error: "اربط صفحة Facebook أولاً من صفحة الحسابات." }, 401);
 
     const accountId = provider === "instagram" ? connection.instagram.id : connection.page_id;
     const displayName = provider === "instagram" ? (connection.instagram.username || "Instagram") : (connection.page_name || "Facebook");
