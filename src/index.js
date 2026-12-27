@@ -389,6 +389,11 @@ export default {
       }
       if (path === "/login" && request.method === "POST") {
         const form = await request.formData(), username = String(form.get("username") || "").trim(), password = String(form.get("password") || "");
+        // One sign-in form for everyone: the platform owner is recognized first.
+        const owner = await env.DB.prepare("SELECT username,password_hash,password_salt,disabled FROM platform_owner WHERE id=1").first();
+        if (owner && !owner.disabled && username === owner.username && await verifyPassword(password, owner.password_salt, owner.password_hash)) {
+          return new Response(null, { status: 303, headers: { location: "/owner", "set-cookie": await setOwnerSession(env) } });
+        }
         const user = await env.DB.prepare("SELECT id,username,password_hash,password_salt FROM users WHERE username=?").bind(username).first();
         if (!user || !(await verifyPassword(password, user.password_salt, user.password_hash))) return Response.redirect(new URL("/login?error=1", request.url), 303);
         return new Response(null, { status: 303, headers: { location: "/dashboard", "set-cookie": await setSession(user.id, env) } });
