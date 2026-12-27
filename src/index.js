@@ -143,7 +143,7 @@ async function oauthCallback(request, env, expectedProvider) {
   if (u.searchParams.get("error")) return html("تم إلغاء تسجيل الدخول أو رفضت Meta الطلب. يمكنك العودة إلى نسمات والمحاولة مجدداً.", 400);
   if (!state || !code) return html("فشل التحقق من موافقة المنصة. أعد المحاولة من لوحة الإحصائيات.", 400);
   const row = await env.DB.prepare("SELECT user_id,provider FROM oauth_states WHERE state=? AND expires_at>?").bind(state, Date.now()).first();
-  if (!row || !["youtube", "meta", "instagram"].includes(row.provider) || (expectedProvider !== "auto" && row.provider !== expectedProvider)) return html("انتهت صلاحية عملية الربط أو أن مسار العودة غير مطابق. ارجع إلى نسمات وأعد المحاولة.", 400);
+  if (!row || !["youtube", "meta", "instagram"].includes(row.provider) || (expectedProvider === "auto" ? !["meta", "instagram"].includes(row.provider) : row.provider !== expectedProvider)) return html("انتهت صلاحية عملية الربط أو أن مسار العودة غير مطابق. ارجع إلى نسمات وأعد المحاولة.", 400);
   const provider = row.provider;
   const signedIn = await currentUser(request, env);
   if (provider === "meta" || provider === "instagram") { const access=await accessRequestStatus(row.user_id,env); if (!access || access.status==="rejected") return html("طلب الربط غير متاح حالياً. ارجع إلى نسمات وابدأ طلباً جديداً.",403); }
