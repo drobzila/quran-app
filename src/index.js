@@ -73,6 +73,37 @@ async function setSession(userId, env) {
   return `${COOKIE}=${token}.${await hmac(token, env.SESSION_SECRET)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_TTL}`;
 }
 function clearCookie() { return `${COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`; }
+
+async function handleInstagramWebhook(request, env) {
+  if (request.method === "GET") {
+    const url = new URL(request.url);
+    const mode = url.searchParams.get("hub.mode");
+    const token = url.searchParams.get("hub.verify_token");
+    const challenge = url.searchParams.get("hub.challenge");
+    if (!env.META_WEBHOOK_VERIFY_TOKEN) return new Response("Webhook verification is not configured.", { status: 503 });
+    if (mode !== "subscribe" || !challenge || token !== env.META_WEBHOOK_VERIFY_TOKEN) {
+      return new Response("Forbidden", { status: 403 });
+    }
+    return new Response(challenge, { status: 200, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+  }
+  if (request.method !== "POST") return new Response("Method Not Allowed", { status: 405, headers: { Allow: "GET, POST" } });
+  if (!env.META_APP_SECRET) return json({ error: "Webhook signature verification is not configured." }, 503);
+  const rawBody = await request.arrayBuffer();
+  if (rawBody.byteLength > 1024 * 1024) return json({ error: "Webhook payload is too large." }, 413);
+  const supplied = request.headers.get("x-hub-signature-256") || "";
+  if (!/^sha256=[a-f0-9]{64}$/i.test(supplied)) return json({ error: "Invalid webhook signature." }, 401);
+  const key = await crypto.subtle.importKey("raw", enc.encode(env.META_APP_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+  const signature = Uint8Array.from(supplied.slice(7).match(/.{2}/g), byte => parseInt(byte, 16));
+  const valid = await crypto.subtle.verify("HMAC", key, signature, rawBody);
+  if (!valid) return json({ error: "Invalid webhook signature." }, 401);
+  let payload;
+  try { payload = JSON.parse(new TextDecoder().decode(rawBody)); } catch { return json({ error: "Invalid JSON payload." }, 400); }
+  if (payload?.object !== "instagram" || !Array.isArray(payload.entry)) return json({ error: "Unsupported webhook payload." }, 400);
+  const fields = [...new Set(payload.entry.flatMap(entry => (entry.changes || []).map(change => String(change.field || "")).filter(Boolean)))];
+  console.log("Instagram webhook received", { entries: payload.entry.length, fields });
+  return json({ received: true });
+}
+
 function sameOrigin(request) {
   const origin = request.headers.get("Origin");
   return origin === new URL(request.url).origin;
@@ -429,8 +460,9 @@ export default {
     try {
       if (!env.DB || !env.ASSETS) return new Response("Cloudflare bindings DB/ASSETS are required.", { status: 500 });
       const url = new URL(request.url), path = url.pathname;
-      if (request.method !== "GET" && !sameOrigin(request)) return json({ error: "طلب غير مسموح." }, 403);
+      if (path !== "/webhooks/instagram" && request.method !== "GET" && !sameOrigin(request)) return json({ error: "طلب غير مسموح." }, 403);
       if (path === "/health") return json({ ok: true, service: "nasamat-cloudflare" });
+      if (path === "/webhooks/instagram") return handleInstagramWebhook(request, env);
       if (path === "/") return asset(request, env, "/");
       if (path === "/login" && request.method === "GET") return asset(request, env, "/login");
       if (path === "/register" && request.method === "GET") return asset(request, env, "/register");
